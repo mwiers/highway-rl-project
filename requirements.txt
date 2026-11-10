@@ -1,0 +1,6 @@
+# Verified Step 1 runtime and smoke-test dependencies; no RL stack yet.
+gymnasium==1.4.0
+highway-env==1.12.1
+numpy==1.26.4
+PyYAML==6.0.3
+pytest==9.2.0

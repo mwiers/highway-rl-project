@@ -1,0 +1,80 @@
+# Step 1: verified native baseline only. Unapproved decisions use null, not zero.
+# Native null defaults are explained inline.
+stage: 1
+
+environment:
+  id: highway-v0
+  # HighwayEnv 1.12.1 default_config(), including inherited defaults.
+  # Kinematics/DiscreteMetaAction constructor defaults are documented in docs/.
+  config:
+    observation:
+      type: Kinematics
+    action:
+      type: DiscreteMetaAction
+    simulation_frequency: 15
+    policy_frequency: 1
+    other_vehicles_type: highway_env.vehicle.behavior.IDMVehicle
+    screen_width: 600
+    screen_height: 150
+    centering_position: [0.3, 0.5]
+    scaling: 5.5
+    show_trajectories: false
+    render_agent: true
+    # Native configure() resolves this to true for headless use, false for human.
+    offscreen_rendering: null
+    manual_control: false
+    real_time_rendering: false
+    neighbour_vehicles_connected_lanes: false
+    lanes_count: 4
+    vehicles_count: 50
+    controlled_vehicles: 1
+    initial_lane_id: null  # Native random initial lane, not a pending decision.
+    duration: 40
+    ego_spacing: 2
+    vehicles_density: 1
+    collision_reward: -1
+    right_lane_reward: 0.1
+    high_speed_reward: 0.4
+    lane_change_reward: 0
+    reward_speed_range: [20, 30]
+    normalize_reward: true
+    offroad_terminal: false
+
+reward:
+  active_model: M0
+  variants:
+    M0: native
+    M1: native_plus_ttc_pending
+    M2: native_plus_ttc_plus_thw_pending
+  # Require literature support and student agreement before implementation.
+  ttc: {threshold_seconds: null, shaping_function: null, weight: null}
+  thw: {threshold_seconds: null, shaping_function: null, weight: null}
+  leader_selection: null
+  gap_definition: null
+  undefined_measurement_representation: null
+
+algorithm:
+  name: PPO
+  policy: MlpPolicy
+
+training:
+  seeds: null
+  total_timesteps: null
+  hyperparameters: null
+  checkpoint_selection: null
+
+evaluation:
+  checkpoint_scenario_seeds: null
+  final_scenario_seeds: null
+  interval_timesteps: null
+  checkpoint_episodes: null
+  final_episodes: null
+  deterministic_actions: true
+
+# Planning values only; not executable training/evaluation settings.
+provisional_plan:
+  training_seeds_per_model: 3
+  training_timesteps: 200000
+  evaluation_interval_timesteps: 20000
+  checkpoint_evaluation_episodes: 20
+  final_evaluation_episodes: 100
