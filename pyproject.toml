@@ -1,5 +1,5 @@
 [build-system]
-requires = ["setuptools>=65"]
+requires = ["setuptools>=77.0.3"]
 build-backend = "setuptools.build_meta"
 
 [project]
@@ -19,3 +19,4 @@ dependencies = {file = ["requirements.txt"]}
 testpaths = ["tests"]
 pythonpath = ["src"]
 addopts = "-ra"
+markers = ["simulation: deferred tests that reset/step real simulators or train real policies"]

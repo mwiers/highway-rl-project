@@ -1,0 +1,147 @@
+"""One deterministic, paired-scenario evaluation pathway for all treatments."""
+
+import argparse
+import json
+from pathlib import Path
+
+from .config import ConfigError, load_config, output_root, validate_run
+from .environment import make_run_environment
+from .metrics import collect_state, summarize_episode
+from .results import (EPISODE_SCHEMA, STEP_SCHEMA, config_hash, method_hash,
+                      write_csv, write_json)
+
+
+def evaluate_policy(model, config, *, treatment, training_seed, model_id,
+                    checkpoint_id, timesteps, training_config_hash, split="validation",
+                    env_factory=None, state_collector=None):
+    """Execute only after approval. Test doubles exercise this code without physics.
+
+    Evaluation always uses the unchanged native reward environment, independent
+    of the trained policy's shaping treatment. No return is used as safety data.
+    """
+    validate_run(config, treatment, training_seed, purpose="evaluate", split=split)
+    env_factory = env_factory or make_run_environment
+    state_collector = state_collector or collect_state
+    evaluation = config["evaluation"]
+    scenarios = evaluation[f"{split}_scenario_seeds"]
+    decision_interval = 1 / config["environment"]["config"]["policy_frequency"]
+    maximum_decisions = int(config["environment"]["config"]["duration"] / decision_interval)
+    env = None
+    all_steps, episodes = [], []
+    try:
+        env = env_factory(config, "M0")
+        for episode_id, scenario_seed in enumerate(scenarios):
+            observation, _ = env.reset(seed=scenario_seed)
+            # HighwayEnv recreates its spaces on reset.
+            env.action_space.seed(scenario_seed)
+            initial_lane = str(env.unwrapped.vehicle.lane_index[2])
+            start_time = float(env.unwrapped.time)
+            identity = {
+                "model_id": model_id, "treatment": treatment, "training_seed": training_seed,
+                "scenario_seed": scenario_seed, "episode_id": episode_id,
+                "evaluation_split": split, "checkpoint_id": checkpoint_id,
+                "timesteps": timesteps, "config_version": config["config_version"],
+                "config_hash": training_config_hash, "run_kind": config["execution"]["mode"],
+            }
+            steps = []
+            for step_index in range(1, maximum_decisions + 1):
+                action, _ = model.predict(observation, deterministic=True)
+                action = int(action)
+                observation, _, terminated, truncated, _ = env.step(action)
+                state = state_collector(env, config)
+                row = {**identity, **state, "step_index": step_index, "action": action,
+                       "decision_interval_s": decision_interval,
+                       "terminated": bool(terminated), "truncated": bool(truncated)}
+                steps.append(row)
+                if terminated or truncated:
+                    break
+            summary = summarize_episode(
+                steps, initial_lane=initial_lane, start_time_s=start_time,
+                ttc_threshold_s=evaluation["ttc_threshold_s"], thw_threshold_s=evaluation["thw_threshold_s"],
+            )
+            all_steps.extend(steps)
+            episodes.append({**identity, **summary})
+    finally:
+        if env is not None:
+            env.close()
+    return all_steps, episodes
+
+
+def save_evaluation(directory, model, config, **kwargs):
+    """Reserve the destination before executing, never silently repeat a split."""
+    validate_run(config, kwargs["treatment"], kwargs["training_seed"], purpose="evaluate", split=kwargs.get("split", "validation"))
+    directory = Path(directory)
+    directory.mkdir(parents=True, exist_ok=False)
+    write_json(directory / "evaluation_config.json", config)
+    try:
+        steps, episodes = evaluate_policy(model, config, **kwargs)
+        write_csv(directory / "steps.csv", steps, STEP_SCHEMA)
+        write_csv(directory / "episodes.csv", episodes, EPISODE_SCHEMA)
+        write_json(directory / "evaluation_manifest.json", {
+            "status": "complete", "evaluation_config_hash": config_hash(config),
+            "training_config_hash": kwargs["training_config_hash"],
+            "method_hash": method_hash(config), "checkpoint_id": kwargs["checkpoint_id"],
+            "actual_timesteps": kwargs["timesteps"], "deterministic_actions": True,
+            "scenario_seeds": config["evaluation"][f"{kwargs.get('split', 'validation')}_scenario_seeds"],
+        })
+    except Exception as error:
+        write_json(directory / "error.json", {"error_type": type(error).__name__, "error": str(error)})
+        raise
+
+
+def evaluate_run(config, config_path, treatment, seed, split):
+    """Load the final-step policy only; held-out final execution is separately gated."""
+    validate_run(config, treatment, seed, purpose="evaluate", split=split)
+    root = output_root(config, config_path)
+    kind = "verification" if config["execution"]["mode"] == "verification" else "runs"
+    run = root / kind / treatment / f"seed_{seed}"
+    manifest = json.loads((run / "manifest.json").read_text(encoding="utf-8"))
+    if manifest["status"] != "complete" or manifest["method_hash"] != method_hash(config):
+        raise ConfigError("Model run must be complete and match the frozen scientific configuration.")
+    path = run / "final_model.zip"
+    if not path.is_file():
+        raise ConfigError(f"Missing final-step model: {path}")
+    from stable_baselines3 import PPO
+    model = PPO.load(path, device=config["ppo"]["device"])
+    save_evaluation(
+        run / ("final" if split == "final" else "validation/replay_final"), model, config,
+        treatment=treatment, training_seed=seed, model_id=manifest["model_id"],
+        checkpoint_id="final", timesteps=manifest["actual_timesteps"],
+        training_config_hash=manifest["config_hash"], split=split,
+    )
+
+
+def main(argv=None):
+    parser = argparse.ArgumentParser(description="Evaluate paired scenarios; requires explicit execution approval.")
+    parser.add_argument("--config", required=True)
+    parser.add_argument("--split", choices=("validation", "final"), required=True)
+    selection = parser.add_mutually_exclusive_group(required=True)
+    selection.add_argument("--all", action="store_true")
+    selection.add_argument("--treatment", choices=("M0", "M1", "M2"))
+    parser.add_argument("--seed", type=int)
+    args = parser.parse_args(argv)
+    try:
+        config = load_config(args.config)
+        from .config import require_authorized
+        require_authorized(config)
+        if not args.all and args.seed is None:
+            raise ConfigError("--seed is required with --treatment.")
+        if args.all and args.seed is not None:
+            raise ConfigError("--all cannot be combined with --seed.")
+        treatments = ("M0", "M1", "M2") if args.all else (args.treatment,)
+        seeds = config["training"]["training_seeds"] if args.all else [args.seed]
+        if not seeds:
+            raise ConfigError("training.training_seeds is pending.")
+        # Preflight the entire matrix before loading even the first model.
+        for treatment in treatments:
+            for seed in seeds:
+                validate_run(config, treatment, seed, purpose="evaluate", split=args.split)
+        for treatment in treatments:
+            for seed in seeds:
+                evaluate_run(config, args.config, treatment, seed, args.split)
+    except (ValueError, NotImplementedError, OSError, KeyError) as error:
+        parser.exit(2, f"error: {error}\n")
+
+
+if __name__ == "__main__":
+    main()

@@ -1,0 +1,195 @@
+"""PPO/CLI orchestration with canned environments and a mocked learning method."""
+
+import json
+from pathlib import Path
+from unittest.mock import Mock
+
+import pytest
+
+from conftest import SyntheticEnvironment, SyntheticPredictor
+from highway_rl import evaluate, train
+from highway_rl.config import ConfigError
+from highway_rl.results import EPISODE_SCHEMA, read_csv
+
+
+@pytest.fixture
+def synthetic_backend(monkeypatch):
+    """No actual PPO construction, training or simulator is used by this backend."""
+    environments, models = [], []
+    def factory(config, treatment):
+        assert treatment == "M0"
+        environment = SyntheticEnvironment()
+        environments.append(environment)
+        return environment
+    class SyntheticPPO(SyntheticPredictor):
+        def __init__(self, policy="MlpPolicy", env=None, **kwargs):
+            super().__init__()
+            self.env = env
+            self.policy = "SYNTHETIC mocked policy; not trained"
+            self.policy_argument = policy
+            self.kwargs = kwargs
+            self.num_timesteps = 0
+            self.device = "cpu"
+            self.logger = None
+            models.append(self)
+
+        def get_env(self):
+            return self.env
+
+        def set_logger(self, logger):
+            self.logger = logger
+
+        def learn(self, total_timesteps, callback, progress_bar):
+            # Advance a COUNTER ONLY. Never call a simulator or optimize weights.
+            callback.init_callback(self)
+            for step in range(1, total_timesteps + 1):
+                self.num_timesteps = step
+                assert callback.on_step()
+            self.logger.dump(self.num_timesteps)
+            return self
+
+        def save(self, path):
+            path = Path(path)
+            if path.suffix != ".zip":
+                path = Path(str(path) + ".zip")
+            path.parent.mkdir(parents=True, exist_ok=True)
+            with path.open("xb") as stream:
+                stream.write(b"SYNTHETIC MOCK FILE: NOT A TRAINED MODEL")
+
+        @classmethod
+        def load(cls, path, **kwargs):
+            assert Path(path).read_bytes().startswith(b"SYNTHETIC")
+            return cls(**kwargs)
+    import stable_baselines3
+    monkeypatch.setattr(stable_baselines3, "PPO", SyntheticPPO)
+    monkeypatch.setattr(train, "PPO", SyntheticPPO)
+    monkeypatch.setattr(train, "make_run_environment", factory)
+    monkeypatch.setattr(evaluate, "make_run_environment", factory)
+    return environments, models
+
+
+@pytest.mark.parametrize("module,args", [
+    (train, ["--treatment", "M0", "--seed", "11", "--timesteps", "4"]),
+    (train, ["--all"]),
+    (evaluate, ["--split", "final", "--all"]),
+    (evaluate, ["--split", "validation", "--treatment", "M0", "--seed", "11"]),
+])
+def test_unauthorized_cli_never_constructs_or_writes(module, args, pending_config, tmp_path, monkeypatch, capsys):
+    import yaml
+    pending_config["output"]["root"] = str(tmp_path / "MUST_NOT_EXIST")
+    path = tmp_path / "SYNTHETIC_pending.yaml"
+    path.write_text(yaml.safe_dump(pending_config), encoding="utf-8")
+    sentinel = Mock(side_effect=AssertionError("Authorization must fail first"))
+    monkeypatch.setattr(module, "make_run_environment", sentinel)
+    with pytest.raises(SystemExit) as error:
+        module.main(["--config", str(path), *args])
+    assert error.value.code == 2
+    assert "execution.authorized" in capsys.readouterr().err
+    sentinel.assert_not_called()
+    assert not (tmp_path / "MUST_NOT_EXIST").exists()
+
+
+def test_seed_wrapper_repeats_fake_action_streams():
+    first = train.SeededTrainingEnvironment(SyntheticEnvironment(), 11, "SYNTHETIC_A", "M0")
+    second = train.SeededTrainingEnvironment(SyntheticEnvironment(), 11, "SYNTHETIC_B", "M0")
+    for reset_index in range(2):
+        first.reset()
+        second.reset()
+        assert [first.action_space.sample() for _ in range(8)] == [second.action_space.sample() for _ in range(8)]
+    assert first.env.resets == [11, None]
+    first.close()
+    second.close()
+
+
+def test_common_evaluation_uses_ordered_seeds_and_post_step_samples(synthetic_config, synthetic_backend):
+    environments, _ = synthetic_backend
+    predictor = SyntheticPredictor()
+    steps, episodes = evaluate.evaluate_policy(
+        predictor, synthetic_config, treatment="M0", training_seed=11, model_id="SYNTHETIC",
+        checkpoint_id="final", timesteps=4, training_config_hash="SYNTHETIC_HASH",
+    )
+    assert environments[0].resets == [101, 102]
+    assert environments[0].steps == 4 and environments[0].closed
+    assert predictor.predictions == [True] * 4
+    assert [row["scenario_seed"] for row in episodes] == [101, 102]
+    assert [row["sim_time_s"] for row in steps] == [1, 2, 1, 2]
+    assert all(row["ttc_valid_samples"] == 2 for row in episodes)
+    assert all(row["truncated"] and not row["collision"] for row in episodes)
+
+
+def test_mocked_training_callback_checkpoint_manifest_and_reload(synthetic_config, synthetic_config_path, synthetic_backend):
+    synthetic_config["training"]["checkpoint_frequency"] = 2  # TEST ONLY
+    environments, models = synthetic_backend
+    run = train.train_run(synthetic_config, synthetic_config_path, "M0", 11, timesteps=4)
+    manifest = json.loads((run / "manifest.json").read_text())
+    assert manifest["status"] == "complete"
+    assert manifest["actual_timesteps"] == manifest["requested_timesteps"] == 4
+    assert manifest["model_selection"] == "final_step"
+    assert (run / "final_model.zip").is_file()
+    assert (run / "config_snapshot.json").is_file()
+    assert (run / "sb3/progress.csv").is_file()
+    assert (run / "validation/step_2/episodes.csv").is_file()
+    assert (run / "validation/final/episodes.csv").is_file()
+    assert not (run / "validation/step_4").exists()
+    assert len(manifest["checkpoints"]) == 2
+    assert models[0].policy_argument == "MlpPolicy"
+    assert models[0].kwargs["seed"] == 11
+    assert models[0].kwargs["n_steps"] == 2
+    assert models[0].kwargs["policy_kwargs"]["net_arch"] == {"pi": [4], "vf": [4]}
+    assert len(environments) == 3 and all(env.closed for env in environments)
+    assert environments[0] is not environments[1]  # Validation never uses training environment.
+    evaluate.evaluate_run(synthetic_config, synthetic_config_path, "M0", 11, "validation")
+    assert (run / "validation/replay_final/episodes.csv").is_file()
+    with pytest.raises(FileExistsError):
+        train.train_run(synthetic_config, synthetic_config_path, "M0", 11, timesteps=4)
+
+
+def test_heldout_evaluation_mocked_only_after_protocol_freeze(synthetic_config, synthetic_config_path, synthetic_backend):
+    synthetic_config["execution"].update(mode="experiment", integration_verified=True)
+    synthetic_config["evaluation"].update(protocol_frozen=True, final_authorized=True)
+    run = train.train_run(synthetic_config, synthetic_config_path, "M0", 11)
+    evaluate.evaluate_run(synthetic_config, synthetic_config_path, "M0", 11, "final")
+    episodes = read_csv(run / "final/episodes.csv", EPISODE_SCHEMA)
+    assert [row["scenario_seed"] for row in episodes] == [201, 202]
+    assert all(row["timesteps"] == 4 for row in episodes)
+    with pytest.raises(FileExistsError):
+        evaluate.evaluate_run(synthetic_config, synthetic_config_path, "M0", 11, "final")
+
+
+def test_failed_mock_training_closes_environment_and_records_error(synthetic_config, synthetic_config_path, synthetic_backend, monkeypatch):
+    environments, _ = synthetic_backend
+    def fail(*args, **kwargs):
+        raise RuntimeError("SYNTHETIC training failure")
+    monkeypatch.setattr(train.PPO, "learn", fail)
+    with pytest.raises(RuntimeError, match="SYNTHETIC"):
+        train.train_run(synthetic_config, synthetic_config_path, "M0", 11, timesteps=4)
+    run = Path(synthetic_config["output"]["root"]) / "verification/M0/seed_11"
+    manifest = json.loads((run / "manifest.json").read_text())
+    assert manifest["status"] == "failed" and manifest["error_type"] == "RuntimeError"
+    assert environments[0].closed
+    assert not (run / "final_model.zip").exists()
+
+
+def test_all_preflights_unimplemented_treatments_before_partial_run(synthetic_config, tmp_path, monkeypatch):
+    import yaml
+    synthetic_config["execution"].update(mode="experiment", integration_verified=True)
+    path = tmp_path / "SYNTHETIC.yaml"
+    path.write_text(yaml.safe_dump(synthetic_config), encoding="utf-8")
+    runner = Mock(side_effect=AssertionError("No partial matrix runs"))
+    monkeypatch.setattr(train, "train_run", runner)
+    with pytest.raises(SystemExit):
+        train.main(["--config", str(path), "--all"])
+    runner.assert_not_called()
+    assert not Path(synthetic_config["output"]["root"]).exists()
+
+
+def test_mocked_budget_overshoot_is_recorded_as_failure(synthetic_config, synthetic_config_path, synthetic_backend, monkeypatch):
+    def overshoot(self, **kwargs):
+        self.num_timesteps = 6  # TEST ONLY: approved synthetic budget is 4.
+    monkeypatch.setattr(train.PPO, "learn", overshoot)
+    with pytest.raises(RuntimeError, match="differ from approved budget"):
+        train.train_run(synthetic_config, synthetic_config_path, "M0", 11, timesteps=4)
+    run = Path(synthetic_config["output"]["root"]) / "verification/M0/seed_11"
+    manifest = json.loads((run / "manifest.json").read_text())
+    assert manifest["status"] == "failed" and manifest["actual_timesteps"] == 6
+    assert not (run / "final_model.zip").exists()

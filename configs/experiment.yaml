@@ -1,6 +1,12 @@
 # Step 1: verified native baseline only. Unapproved decisions use null, not zero.
 # Native null defaults are explained inline.
-stage: 1
+stage: 2
+config_version: 2
+
+execution:
+  authorized: false  # Only the Prompter may enable real simulation execution.
+  mode: null  # approval required: verification or experiment
+  integration_verified: false
 
 environment:
   id: highway-v0
@@ -41,35 +47,85 @@ environment:
     offroad_terminal: false
 
 reward:
-  active_model: M0
+  active_model: M0  # Legacy native factory; new CLIs select treatment explicitly.
   variants:
     M0: native
     M1: native_plus_ttc_pending
     M2: native_plus_ttc_plus_thw_pending
   # Require literature support and student agreement before implementation.
-  ttc: {threshold_seconds: null, shaping_function: null, weight: null}
-  thw: {threshold_seconds: null, shaping_function: null, weight: null}
-  leader_selection: null
+  ttc: {threshold_s: null, shape: null, penalty_weight: null, reference: null}
+  thw: {threshold_s: null, shape: null, penalty_weight: null, reference: null}
+  leader_selection: null  # Legacy placeholders: use geometry.convention, not these.
   gap_definition: null
-  undefined_measurement_representation: null
+  undefined_measurement_representation: python_none_csv_blank_json_null
+  approved: false
+  missing_value_handling: null  # Separate reward decision, not a numeric default.
+  geometry:
+    approved: false
+    convention: null
+    # Proposed, NOT selected: occupied_lane_projected_rectangles_v1 (see guide).
 
 algorithm:
   name: PPO
   policy: MlpPolicy
 
-training:
-  seeds: null
-  total_timesteps: null
+ppo:
+  approved: false
+  device: null
+  n_envs: null  # This implementation supports exactly one after approval.
   hyperparameters: null
-  checkpoint_selection: null
+  policy_kwargs: null
+  # Inspected SB3 2.9.2 defaults: candidates ONLY; not used as fallback values.
+  proposed_defaults:
+    learning_rate: 0.0003
+    n_steps: 2048
+    batch_size: 64
+    n_epochs: 10
+    gamma: 0.99
+    gae_lambda: 0.95
+    clip_range: 0.2
+    clip_range_vf: null
+    normalize_advantage: true
+    ent_coef: 0.0
+    vf_coef: 0.5
+    max_grad_norm: 0.5
+    use_sde: false
+    sde_sample_freq: -1
+    target_kl: null
+    stats_window_size: 100
+  proposed_policy_kwargs:
+    net_arch: {pi: [64, 64], vf: [64, 64]}
+    activation_fn: Tanh
+    optimizer_class: Adam
+    optimizer_kwargs: {eps: 0.00001}
+    ortho_init: true
+
+training:
+  approved: false
+  seeds: null  # Legacy Step 1 field; leave null. Use training_seeds below.
+  training_seeds: null
+  total_timesteps: null
+  short_run_max_timesteps: null
+  checkpoint_frequency: null  # Explicit 0 disables recovery checkpoints.
+  checkpoint_selection: final_step
 
 evaluation:
-  checkpoint_scenario_seeds: null
+  approved: false
+  protocol_frozen: false
+  final_authorized: false
+  validation_scenario_seeds: null
   final_scenario_seeds: null
-  interval_timesteps: null
-  checkpoint_episodes: null
+  eval_frequency: null
+  validation_episodes: null
   final_episodes: null
   deterministic_actions: true
+  sampling: post_policy_step
+  lane_changes: occupied_lane_index_transitions
+  ttc_threshold_s: null
+  thw_threshold_s: null
+
+output:
+  root: results  # Resolved relative to this config's repository, not the shell CWD.
 
 # Planning values only; not executable training/evaluation settings.
 provisional_plan:

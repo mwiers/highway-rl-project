@@ -1,6 +1,12 @@
-# Verified Step 1 runtime and smoke-test dependencies; no RL stack yet.
+# Inspected Step 2 versions. PyTorch already exists; do not reinstall it needlessly.
 gymnasium==1.4.0
 highway-env==1.12.1
 numpy==1.26.4
 PyYAML==6.0.3
 pytest==9.2.0
+stable-baselines3==2.9.2
+torch==2.14.1
+pandas==2.3.3
+matplotlib==3.10.8
+# Required by the already-installed PyTorch; installed only in the project venv.
+setuptools==84.2.1
