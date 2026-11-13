@@ -5,11 +5,16 @@ highway-driving safety without substantially reducing efficiency. The planned
 comparison is native reward (M0), native + TTC (M1), and native + TTC + THW (M2),
 all using PPO with `MlpPolicy` under the same experimental conditions.
 
-**No experimental runs yet.** Step 2 prepares the training/evaluation, storage,
-aggregation and plotting code. Only pure/mocked tests have run in Step 2;
-real simulator integration and PPO training remain unverified. Execution is
-disabled by `execution.authorized: false`. M1/M2 penalty functions remain
-intentionally unimplemented pending literature review and approval.
+**No experimental runs yet.** Step 3 implements all three selected rewards and
+the common training/evaluation/report pipeline. Only pure/mocked tests have run
+in this assignment; real simulator integration and PPO training remain unverified.
+`execution.authorized: false` blocks real execution.
+
+M0 is the exact native reward. M1 subtracts a bounded linear TTC penalty
+(2 s onset, weight 0.25); M2 adds the THW penalty (3 s onset, weight 0.10).
+Only M1/M2 are floored at zero. Evaluation uses TTC <1.5 s and THW <3 s,
+including non-closing leader states in TTC exposure. Weights/shape/floor are
+engineering choices. See the guide for footprint geometry and limitations.
 
 From `SimRepo`, run these PowerShell commands (verified with Python 3.10.11):
 
@@ -30,11 +35,13 @@ locally; the existing PyTorch 2.14.1 CPU and simulator packages were preserved.
 An existing optional OpenCV/NumPy dependency conflict is documented in the
 execution guide. Avoid an unqualified integration-test run during this phase.
 
-`configs/experiment.yaml` records the complete inspected native configuration.
-Unapproved safety parameters, seeds, and executable training/evaluation budgets
-are `null`; provisional planning values are labeled separately.
+`configs/experiment.yaml` preserves the complete native environment and encodes
+PPO/MLP [64,64], CPU, seeds [11,22,33], a selected 204800-step common budget,
+20480-step validation on seeds 1000–1019, and final seeds 2000–2099. Full budget
+execution still needs post-pilot approval. The Prompter selected a 2048-step
+future pilot and final-step weights only; neither authorizes execution.
 `config.py` validates approvals and shared controls; `environment.py` preserves
-native M0 creation; `safety.py` and `rewards.py` expose gated safety interfaces;
+native M0 creation; `safety.py` and `rewards.py` implement shared safety/rewards;
 `metrics.py`/`evaluate.py` share post-policy-step measurements; `train.py` owns
 seeded PPO/checkpoints; `results.py` owns schemas/provenance/seed aggregation;
 `plots.py` reads saved results only. pytest also loads `src/` directly, while the
@@ -49,14 +56,17 @@ Help commands are safe now:
 .\.venv\Scripts\python.exe -m highway_rl.plots --help
 ```
 
-Future execution uses `train --treatment M0 --seed <approved-seed> --timesteps
-<approved-short-budget>`, then `train --all`, `evaluate --split final --all`,
+Future execution uses `train --treatment M0 --seed 11 --timesteps 2048`,
+then `train --all`, `evaluate --split final --all`,
 and `plots`, each with `--config configs/experiment.yaml`. These are **not
 authorized now**; see the [technical execution guide](docs/technical_execution_guide.md)
-for exact PowerShell commands, required approvals, deferred tests and schemas.
+for exact commands, required approvals, deferred tests and schema 3.
+Optional human replay uses `evaluate --replay --scenario-seed 1000` with one
+treatment/training seed and validation split, behind a separate execution gate.
 
 See [the inspected baseline and package versions](docs/baseline_environment.md)
-and the [Step 1](docs/step1_handoff.md) / [Step 2](docs/step2_handoff.md) handoffs.
+and the [Step 1](docs/step1_handoff.md), [Step 2](docs/step2_handoff.md) and
+[Step 3](docs/step3_handoff.md) handoffs. Step 3 supersedes earlier pending choices.
 Project guidance remains in the sibling `../project-context/` directory. The
 existing `../testenv.py` human-rendered, three-lane random demo is preserved;
 its lane override is separate from the four-lane experimental baseline.

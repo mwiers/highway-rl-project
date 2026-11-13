@@ -46,9 +46,10 @@ def test_config_preserves_all_installed_native_defaults(env):
     finally:
         native.close()
     assert config["training"]["seeds"] is None
-    assert config["training"]["total_timesteps"] is None
+    assert config["training"]["total_timesteps"] == 204800
     for measure in ("ttc", "thw"):
-        assert all(value is None for value in config["reward"][measure].values())
+        assert config["reward"][measure]["shape"] == "bounded_linear"
+        assert config["reward"][measure]["threshold_s"] > 0
 
 
 def test_reset_spaces_traffic_and_info(env):

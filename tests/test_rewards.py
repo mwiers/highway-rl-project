@@ -1,4 +1,4 @@
-"""Synthetic additive terms only; no scientific shaping curve is selected."""
+"""Selected penalty mathematics and retained synthetic composition; no simulation."""
 
 from unittest.mock import Mock
 
@@ -51,8 +51,8 @@ def test_pending_reward_settings_fail_closed(pending_config, treatment):
         validate_treatment(pending_config, treatment)
     with pytest.raises(ConfigError, match="threshold_s"):
         build_penalty(pending_config["reward"]["ttc"])
-    # Even complete TEST ONLY settings cannot silently select an unimplemented curve.
-    with pytest.raises(NotImplementedError, match="approved"):
+    # Unknown TEST ONLY shape names cannot select an unapproved alternate curve.
+    with pytest.raises(ConfigError, match="bounded_linear"):
         build_penalty({"threshold_s": 3, "penalty_weight": 0.1, "shape": "SYNTHETIC", "reference": "TEST ONLY"})
 
 
@@ -69,3 +69,50 @@ def test_wrapper_calls_native_step_once_and_preserves_signature(synthetic_config
     assert info["reward_components"]["native_reward"] == 0.8
     native.step.assert_called_once_with(1)
     wrapped.close()
+
+
+@pytest.mark.parametrize("measure,metric,expected", [
+    ("ttc", 0, 0.25), ("ttc", 1, 0.125), ("ttc", 2, 0), ("ttc", 3, 0),
+    ("thw", 0, 0.10), ("thw", 1.5, 0.05), ("thw", 3, 0), ("thw", 4, 0),
+    ("ttc", None, 0), ("thw", None, 0),
+])
+def test_real_selected_penalty_values(selected_config, measure, metric, expected):
+    assert build_penalty(selected_config["reward"][measure])(metric) == pytest.approx(-expected)
+
+
+def test_selected_reward_clipping_is_separate_from_term_composition(selected_config):
+    ttc = build_penalty(selected_config["reward"]["ttc"])
+    thw = build_penalty(selected_config["reward"]["thw"])
+    sample = SafetySample(0, 0, "overlap", "overlap")
+    m1 = compose_reward(0.2, "M1", sample, ttc_penalty=ttc, missing_handling="neutral")
+    m2 = compose_reward(0.2, "M2", sample, ttc_penalty=ttc, thw_penalty=thw, missing_handling="neutral")
+    assert m1.unclipped_reward == pytest.approx(-0.05)
+    assert m2.unclipped_reward == pytest.approx(m1.unclipped_reward - 0.10)
+    assert m1.final_reward == m2.final_reward == 0
+    assert compose_reward(-0.2, "M0").final_reward == -0.2  # M0 never inherits the new floor.
+
+
+def test_native_reward_hook_calls_baseline_once_without_advancing_environment(selected_config, monkeypatch):
+    from highway_rl import rewards
+    sample = SafetySample(1, 1.5, "valid", "valid")
+    sampler = Mock(return_value=sample)
+    monkeypatch.setattr(rewards, "sample_environment", sampler)
+    class FakeNative:
+        def _reward(self, action):
+            self.native_calls += 1
+            return 0.8
+        def _info(self, obs, action=None):
+            return {"action": action}
+    class FakeShaped(rewards.SafetyRewardHook, FakeNative):
+        def __init__(self):
+            self.native_calls = 0
+            self.experiment = selected_config
+            self.treatment = "M2"
+            self.ttc_penalty = build_penalty(selected_config["reward"]["ttc"])
+            self.thw_penalty = build_penalty(selected_config["reward"]["thw"])
+    fake = FakeShaped()
+    assert fake._reward(1) == pytest.approx(0.625)
+    info = fake._info(None, 1)
+    assert fake.native_calls == sampler.call_count == 1
+    assert info["reward_components"]["ttc_penalty"] == 0.125
+    assert info["safety"]["ttc_reason"] == "valid"

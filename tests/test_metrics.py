@@ -14,7 +14,8 @@ def test_applicable_denominators_speed_and_realized_lane_changes():
     result = summary(synthetic_steps())
     assert result["total_samples"] == 2
     assert result["ttc_valid_samples"] == 1
-    assert result["low_ttc_fraction"] == 1.0  # Undefined sample is not in the denominator.
+    assert result["low_ttc_fraction"] == 0.5  # Positive-gap non-closing sample remains in exposure.
+    assert result["ttc_exposure_samples"] == 2
     assert result["thw_valid_samples"] == 2
     assert result["low_thw_fraction"] == 0.5
     assert result["mean_speed_mps"] == 15
@@ -68,3 +69,20 @@ def test_state_collector_reads_fake_physical_state_and_not_info(synthetic_config
     assert state["ttc_s"] == 6
     assert state["thw_s"] == 1.2
     assert state["ego_speed_mps"] == 25
+
+
+def test_all_nonclosing_ttc_has_zero_exposure_fraction_and_missing_minimum():
+    result = summary(synthetic_steps(ttc=None))
+    assert result["ttc_valid_samples"] == 0
+    assert result["ttc_exposure_samples"] == result["ttc_status_not_closing_samples"] == 2
+    assert result["low_ttc_fraction"] == 0
+    assert result["min_ttc_s"] is None
+
+
+def test_overlap_zero_is_a_valid_low_margin_sample():
+    steps = synthetic_steps(ttc=0, thw=0)
+    steps[0].update(ttc_reason="overlap", thw_reason="overlap")
+    result = summary(steps)
+    assert result["min_ttc_s"] == result["min_thw_s"] == 0
+    assert result["ttc_status_overlap_samples"] == 1
+    assert result["low_ttc_samples"] == 1 and result["ttc_exposure_samples"] == 2

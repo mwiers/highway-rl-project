@@ -4,7 +4,7 @@ from copy import deepcopy
 
 import pytest
 
-from highway_rl.config import ConfigError, load_config, output_root, validate_run, validate_structure
+from highway_rl.config import ConfigError, load_config, output_root, validate_run, validate_structure, validate_completeness
 from highway_rl.environment import create_environment, make_run_environment
 
 
@@ -106,3 +106,41 @@ def test_legacy_geometry_cannot_silently_override_canonical_settings(synthetic_c
     synthetic_config["reward"]["leader_selection"] = "target_lane"
     with pytest.raises(ConfigError, match="Legacy"):
         validate_structure(synthetic_config)
+
+
+@pytest.mark.parametrize("treatment", ["M0", "M1", "M2"])
+def test_selected_science_is_complete_without_execution_permission(selected_config, treatment):
+    assert validate_completeness(selected_config, treatment) == 204800
+    assert selected_config["execution"]["authorized"] is False
+    with pytest.raises(ConfigError, match="execution.authorized"):
+        validate_run(selected_config, treatment, 11, purpose="train")
+
+
+def test_selected_table_a_b_c_values(selected_config):
+    config = selected_config
+    assert config["training"]["training_seeds"] == [11, 22, 33]
+    assert config["training"]["total_timesteps"] == 100 * config["ppo"]["hyperparameters"]["n_steps"] == 204800
+    assert config["evaluation"]["eval_frequency"] == 20480
+    assert config["evaluation"]["validation_scenario_seeds"] == list(range(1000, 1020))
+    assert config["evaluation"]["final_scenario_seeds"] == list(range(2000, 2100))
+    assert config["reward"]["ttc"]["threshold_s"] == 2
+    assert config["evaluation"]["ttc_threshold_s"] == 1.5
+    assert config["reward"]["thw"]["threshold_s"] == config["evaluation"]["thw_threshold_s"] == 3
+    assert config["training"]["short_run_max_timesteps"] == 2048
+    assert config["training"]["checkpoint_frequency"] == 0
+
+
+@pytest.mark.parametrize("field", ["method_id", "metric_version", "source_specification", "references"])
+def test_source_and_method_fields_are_required(selected_config, field):
+    del selected_config[field]
+    with pytest.raises(ConfigError):
+        validate_completeness(selected_config, "M2")
+
+
+@pytest.mark.parametrize("measure,key,value", [("ttc", "threshold_s", 0), ("ttc", "penalty_weight", -0.1),
+                                              ("thw", "penalty_weight", 2), ("thw", "shape", "other"),
+                                              ("ttc", "reference", "unknown")])
+def test_invalid_selected_reward_parameters(selected_config, measure, key, value):
+    selected_config["reward"][measure][key] = value
+    with pytest.raises(ConfigError):
+        validate_completeness(selected_config, "M2")

@@ -1,28 +1,37 @@
-"""Additive safety-reward interface; no scientific penalty curve is selected."""
+"""Selected bounded-linear safety penalties, applied after the exact native reward."""
 
 from dataclasses import dataclass, asdict
 from math import isfinite
 
 import gymnasium as gym
 
-from .config import ConfigError, positive
+from .config import ConfigError, positive, require_authorized, validate_completeness
 from .safety import sample_environment
 
 
 @dataclass(frozen=True)
 class RewardComponents:
     native_reward: float
-    ttc_contribution: float
-    thw_contribution: float
-    total_reward: float
+    ttc_penalty: float
+    thw_penalty: float
+    final_reward: float
+    unclipped_reward: float
+
+    @property
+    def ttc_contribution(self):
+        return -self.ttc_penalty
+
+    @property
+    def thw_contribution(self):
+        return -self.thw_penalty
+
+    @property
+    def total_reward(self):
+        return self.final_reward
 
 
 def compose_reward(native_reward, treatment, sample=None, *, ttc_penalty=None, thw_penalty=None, missing_handling=None):
-    """Compose explicit contributions. Injected callables are used by pure tests.
-
-    Actual CLI construction uses build_penalty(), which intentionally refuses
-    unknown/unapproved scientific functions. Nothing here chooses a curve.
-    """
+    """Compose finite nonpositive contributions; floor only M1/M2 at zero."""
     if treatment not in ("M0", "M1", "M2"):
         raise ConfigError("Unknown reward treatment.")
     if not isfinite(native_reward):
@@ -41,20 +50,80 @@ def compose_reward(native_reward, treatment, sample=None, *, ttc_penalty=None, t
     total = native_reward + ttc + thw
     if not isfinite(total):
         raise ValueError("Total reward must be finite.")
-    return RewardComponents(native_reward, ttc, thw, total)
+    return RewardComponents(native_reward, -ttc, -thw, total if treatment == "M0" else max(0.0, total), total)
+
+
+def bounded_linear_penalty(metric_s: float | None, threshold_s: float, weight: float) -> float:
+    """Return a nonnegative bounded penalty; unavailable measurements are neutral."""
+    positive(threshold_s, "reward threshold_s")
+    positive(weight, "reward penalty_weight", zero=True)
+    if weight > 1:
+        raise ConfigError("Penalty weight must be <= 1.")
+    if metric_s is None:
+        return 0.0
+    if not isfinite(metric_s) or metric_s < 0:
+        raise ValueError("Safety metric must be finite and >= 0; overlap must be represented as zero.")
+    return weight * min(1.0, max(0.0, 1.0 - metric_s / threshold_s))
 
 
 def build_penalty(settings):
-    """Stable parameter interface; implement the approved formula in a later task."""
+    """Bind the selected bounded-linear term; preserve the negative-contribution API."""
     positive(settings.get("threshold_s"), "reward threshold_s")
     positive(settings.get("penalty_weight"), "reward penalty_weight")
     if not settings.get("shape") or not settings.get("reference"):
         raise ConfigError("Penalty shape and literature reference are approval-required.")
-    raise NotImplementedError("No TTC/THW shaping function has been scientifically approved or implemented.")
+    if settings["shape"] != "bounded_linear":
+        raise ConfigError("Only the selected bounded_linear penalty is implemented.")
+    if settings["penalty_weight"] > 1:
+        raise ConfigError("Penalty weight must be <= 1.")
+    return lambda metric: -bounded_linear_penalty(metric, settings["threshold_s"], settings["penalty_weight"])
+
+
+class SafetyRewardHook:
+    """Single native reward-hook override, also testable with a fake native base."""
+
+    def reset(self, **kwargs):
+        self.last_reward_components = None
+        self.last_safety_sample = None
+        return super().reset(**kwargs)
+
+    def _reward(self, action):
+        native_reward = super()._reward(action)  # Exactly once; never copy its equation.
+        sample = sample_environment(self, self.experiment)
+        components = compose_reward(native_reward, self.treatment, sample,
+                                    ttc_penalty=self.ttc_penalty, thw_penalty=self.thw_penalty,
+                                    missing_handling=self.experiment["reward"]["missing_value_handling"])
+        self.last_reward_components, self.last_safety_sample = components, sample
+        return components.final_reward
+
+    def _info(self, obs, action=None):
+        info = super()._info(obs, action)
+        if self.last_reward_components is not None:
+            info["reward_components"] = asdict(self.last_reward_components)
+            info["safety"] = asdict(self.last_safety_sample)
+        return info
+
+
+from highway_env.envs.highway_env import HighwayEnv
+
+
+class SafetyHighwayEnv(SafetyRewardHook, HighwayEnv):
+    """Native highway dynamics with only the selected M1/M2 reward hook changed."""
+
+    def __init__(self, experiment, treatment):
+        require_authorized(experiment)
+        validate_completeness(experiment, treatment)
+        if treatment not in ("M1", "M2"):
+            raise ConfigError("M0 must use the native HighwayEnv class.")
+        self.experiment = experiment
+        self.treatment = treatment
+        self.ttc_penalty = build_penalty(experiment["reward"]["ttc"])
+        self.thw_penalty = build_penalty(experiment["reward"]["thw"]) if treatment == "M2" else None
+        super().__init__(config=experiment["environment"]["config"], render_mode=None)
 
 
 class SafetyRewardWrapper(gym.Wrapper):
-    """Native step executes exactly once; add terms on the same post-step state.
+    """Retained Step 2 composition fixture interface; production uses the hook above.
 
     M0 is never wrapped by the factory. The Gymnasium signature and policy
     observation remain unchanged. Native info is retained with extra diagnostics.

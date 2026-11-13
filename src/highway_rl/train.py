@@ -46,6 +46,9 @@ class SeededTrainingEnvironment(gym.Wrapper):
     def step(self, action):
         obs, reward, terminated, truncated, info = self.env.step(action)
         info = {**info, "model_id": self.model_id, "treatment": self.treatment, "training_seed": self.training_seed}
+        components = info.get("reward_components", {"native_reward": float(reward), "ttc_penalty": 0.0,
+                                                     "thw_penalty": 0.0, "final_reward": float(reward)})
+        info.update({key: components[key] for key in ("native_reward", "ttc_penalty", "thw_penalty", "final_reward")})
         return obs, reward, terminated, truncated, info
 
 
@@ -80,7 +83,7 @@ class ValidationCallback(BaseCallback):
 def train_run(config, config_path, treatment, seed, *, timesteps=None):
     """Validate first, reserve a unique run, train/save, then validate final weights.
 
-    Never executed with real environments in Step 2. Unit tests replace PPO,
+    Never executed with real environments in Steps 2/3. Unit tests replace PPO,
     environments, logging and validation with explicitly synthetic test doubles.
     """
     budget = validate_run(config, treatment, seed, purpose="train", timesteps=timesteps)
@@ -88,6 +91,8 @@ def train_run(config, config_path, treatment, seed, *, timesteps=None):
     manifest = {**provenance(config, Path(config_path).resolve().parent.parent),
                 "model_id": model_id, "treatment": treatment, "training_seed": seed,
                 "method_hash": method_hash(config), "run_kind": config["execution"]["mode"],
+                "method_id": config["method_id"], "metric_version": config["metric_version"],
+                "source_specification": config["source_specification"], "references": deepcopy(config["references"]),
                 "status": "running", "requested_timesteps": budget, "actual_timesteps": 0,
                 "short_run_override": timesteps, "model_selection": "final_step",
                 "ppo": deepcopy(config["ppo"]), "reward": deepcopy(config["reward"]),
@@ -108,7 +113,7 @@ def train_run(config, config_path, treatment, seed, *, timesteps=None):
         env = make_run_environment(config, treatment)
         env = SeededTrainingEnvironment(env, seed, model_id, treatment)
         env = Monitor(env, str(run / "training.monitor.csv"),
-                      info_keywords=("model_id", "treatment", "training_seed"), override_existing=False)
+                      info_keywords=("model_id", "treatment", "training_seed", "native_reward", "ttc_penalty", "thw_penalty", "final_reward"), override_existing=False)
         model = PPO("MlpPolicy", env, seed=seed, device=config["ppo"]["device"], **ppo_kwargs(config))
         logger = configure(str(run / "sb3"), ["csv"])
         model.set_logger(logger)

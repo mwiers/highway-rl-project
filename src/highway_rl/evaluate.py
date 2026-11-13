@@ -42,15 +42,18 @@ def evaluate_policy(model, config, *, treatment, training_seed, model_id,
                 "evaluation_split": split, "checkpoint_id": checkpoint_id,
                 "timesteps": timesteps, "config_version": config["config_version"],
                 "config_hash": training_config_hash, "run_kind": config["execution"]["mode"],
+                "method_id": config["method_id"], "metric_version": config["metric_version"],
             }
             steps = []
             for step_index in range(1, maximum_decisions + 1):
                 action, _ = model.predict(observation, deterministic=True)
                 action = int(action)
-                observation, _, terminated, truncated, _ = env.step(action)
+                observation, native_reward, terminated, truncated, _ = env.step(action)
                 state = state_collector(env, config)
                 row = {**identity, **state, "step_index": step_index, "action": action,
                        "decision_interval_s": decision_interval,
+                       "native_reward": float(native_reward), "ttc_penalty": 0.0, "thw_penalty": 0.0,
+                       "final_reward": float(native_reward), "reward_context": "native_evaluation",
                        "terminated": bool(terminated), "truncated": bool(truncated)}
                 steps.append(row)
                 if terminated or truncated:
@@ -81,6 +84,7 @@ def save_evaluation(directory, model, config, **kwargs):
             "status": "complete", "evaluation_config_hash": config_hash(config),
             "training_config_hash": kwargs["training_config_hash"],
             "method_hash": method_hash(config), "checkpoint_id": kwargs["checkpoint_id"],
+            "method_id": config["method_id"], "metric_version": config["metric_version"],
             "actual_timesteps": kwargs["timesteps"], "deterministic_actions": True,
             "scenario_seeds": config["evaluation"][f"{kwargs.get('split', 'validation')}_scenario_seeds"],
         })
@@ -89,9 +93,14 @@ def save_evaluation(directory, model, config, **kwargs):
         raise
 
 
-def evaluate_run(config, config_path, treatment, seed, split):
+def evaluate_run(config, config_path, treatment, seed, split, *, replay_scenario=None):
     """Load the final-step policy only; held-out final execution is separately gated."""
     validate_run(config, treatment, seed, purpose="evaluate", split=split)
+    if replay_scenario is not None:
+        if config["execution"].get("replay_authorized") is not True:
+            raise ConfigError("Replay requires execution.replay_authorized=true after explicit permission.")
+        if replay_scenario not in config["evaluation"][f"{split}_scenario_seeds"]:
+            raise ConfigError("Replay scenario must belong to the selected approved split.")
     root = output_root(config, config_path)
     kind = "verification" if config["execution"]["mode"] == "verification" else "runs"
     run = root / kind / treatment / f"seed_{seed}"
@@ -103,12 +112,39 @@ def evaluate_run(config, config_path, treatment, seed, split):
         raise ConfigError(f"Missing final-step model: {path}")
     from stable_baselines3 import PPO
     model = PPO.load(path, device=config["ppo"]["device"])
+    if replay_scenario is not None:
+        replay_policy(model, config, treatment, seed, split, replay_scenario)
+        return
     save_evaluation(
         run / ("final" if split == "final" else "validation/replay_final"), model, config,
         treatment=treatment, training_seed=seed, model_id=manifest["model_id"],
         checkpoint_id="final", timesteps=manifest["actual_timesteps"],
         training_config_hash=manifest["config_hash"], split=split,
     )
+
+
+def replay_policy(model, config, treatment, seed, split, scenario_seed):
+    """Minimal authorized human replay in native HighwayEnv; no recording or data export."""
+    validate_run(config, treatment, seed, purpose="evaluate", split=split)
+    if config["execution"].get("replay_authorized") is not True:
+        raise ConfigError("Replay requires execution.replay_authorized=true.")
+    if scenario_seed not in config["evaluation"][f"{split}_scenario_seeds"]:
+        raise ConfigError("Replay scenario must belong to its approved split.")
+    env = None
+    try:
+        env = make_run_environment(config, "M0", render_mode="human")
+        observation, _ = env.reset(seed=scenario_seed)
+        env.action_space.seed(scenario_seed)
+        maximum = int(config["environment"]["config"]["duration"] * config["environment"]["config"]["policy_frequency"])
+        for _ in range(maximum):
+            action, _ = model.predict(observation, deterministic=True)
+            observation, _, terminated, truncated, _ = env.step(int(action))
+            if terminated or truncated:
+                return
+        raise RuntimeError("Replay exceeded the native episode duration without an ending flag.")
+    finally:
+        if env is not None:
+            env.close()
 
 
 def main(argv=None):
@@ -119,6 +155,8 @@ def main(argv=None):
     selection.add_argument("--all", action="store_true")
     selection.add_argument("--treatment", choices=("M0", "M1", "M2"))
     parser.add_argument("--seed", type=int)
+    parser.add_argument("--replay", action="store_true", help="Separately authorized human replay; exports no data/video.")
+    parser.add_argument("--scenario-seed", type=int, help="One approved scenario for --replay.")
     args = parser.parse_args(argv)
     try:
         config = load_config(args.config)
@@ -128,6 +166,10 @@ def main(argv=None):
             raise ConfigError("--seed is required with --treatment.")
         if args.all and args.seed is not None:
             raise ConfigError("--all cannot be combined with --seed.")
+        if args.replay and (args.all or args.scenario_seed is None):
+            raise ConfigError("--replay requires one treatment, training seed and --scenario-seed; --all is forbidden.")
+        if not args.replay and args.scenario_seed is not None:
+            raise ConfigError("--scenario-seed is only accepted with --replay.")
         treatments = ("M0", "M1", "M2") if args.all else (args.treatment,)
         seeds = config["training"]["training_seeds"] if args.all else [args.seed]
         if not seeds:
@@ -138,7 +180,8 @@ def main(argv=None):
                 validate_run(config, treatment, seed, purpose="evaluate", split=args.split)
         for treatment in treatments:
             for seed in seeds:
-                evaluate_run(config, args.config, treatment, seed, args.split)
+                evaluate_run(config, args.config, treatment, seed, args.split,
+                             replay_scenario=args.scenario_seed if args.replay else None)
     except (ValueError, NotImplementedError, OSError, KeyError) as error:
         parser.exit(2, f"error: {error}\n")
 

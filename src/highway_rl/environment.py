@@ -7,7 +7,7 @@ import gymnasium as gym
 import highway_env  # Registers highway-v0 with Gymnasium.
 import yaml
 
-from .config import require_authorized, validate_structure, validate_treatment
+from .config import require_authorized, validate_completeness, validate_structure
 
 
 def load_experiment_config(path: str | Path) -> dict[str, Any]:
@@ -31,6 +31,7 @@ def create_environment(
     """
     config = load_experiment_config(config_path)
     require_authorized(config)
+    validate_structure(config)
     if config["reward"]["active_model"] != "M0":
         raise NotImplementedError("Only the native M0 reward is implemented in Step 1.")
     environment = config["environment"]
@@ -43,21 +44,15 @@ def create_environment(
     )
 
 
-def make_run_environment(config, treatment):
+def make_run_environment(config, treatment, *, render_mode=None):
     """Create an authorized native environment; fail before its implicit reset.
 
     M0 is the exact native class, with no reward wrapper or equation copy.
-    M1/M2 remain gated until the approved penalty functions are implemented.
+    M1/M2 change only the installed native reward hook.
     """
     require_authorized(config)
-    validate_structure(config)
-    validate_treatment(config, treatment)
+    validate_completeness(config, treatment)
     if treatment == "M0":
-        return gym.make("highway-v0", config=config["environment"]["config"], render_mode=None)
-    # Future approved term implementations plug into this narrow integration.
-    # build_penalty also fails closed BEFORE gym.make while functions are pending.
-    from .rewards import SafetyRewardWrapper, build_penalty
-    ttc = build_penalty(config["reward"]["ttc"])
-    thw = build_penalty(config["reward"]["thw"]) if treatment == "M2" else None
-    native = gym.make("highway-v0", config=config["environment"]["config"], render_mode=None)
-    return SafetyRewardWrapper(native, config, treatment, ttc, thw)
+        return gym.make("highway-v0", config=config["environment"]["config"], render_mode=render_mode)
+    from .rewards import SafetyHighwayEnv
+    return SafetyHighwayEnv(config, treatment)

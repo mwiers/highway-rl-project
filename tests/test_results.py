@@ -44,7 +44,7 @@ def test_no_overwrites_or_nan(tmp_path):
     assert not (tmp_path / "bad.json").exists()
 
 
-@pytest.mark.parametrize("key,value", [("scenario_seed", None), ("training_seed", True), ("mean_speed_mps", float("inf")), ("low_ttc_fraction", 0.5), ("ttc_valid_samples", 4)])
+@pytest.mark.parametrize("key,value", [("scenario_seed", None), ("training_seed", True), ("mean_speed_mps", float("inf")), ("low_ttc_fraction", 0.25), ("ttc_valid_samples", 4)])
 def test_schema_refuses_bad_values_before_writing(tmp_path, key, value):
     row = synthetic_episode()
     row[key] = value
@@ -56,8 +56,8 @@ def test_schema_refuses_bad_values_before_writing(tmp_path, key, value):
 def test_seed_first_aggregation_and_missing_coverage(tmp_path):
     records = [synthetic_episode(seed=11, scenario=201, episode=0, collision=True),
                synthetic_episode(seed=11, scenario=202, episode=1),
-               synthetic_episode(seed=22, scenario=201, episode=0, ttc=None),
-               synthetic_episode(seed=22, scenario=202, episode=1, ttc=None)]
+               synthetic_episode(seed=22, scenario=201, episode=0, ttc=None, thw=None),
+               synthetic_episode(seed=22, scenario=202, episode=1, ttc=None, thw=None)]
     seeds, summaries = aggregate_episodes(reversed(records))
     assert [row["training_seed"] for row in seeds] == [11, 22]
     summary = summaries[0]
@@ -66,7 +66,7 @@ def test_seed_first_aggregation_and_missing_coverage(tmp_path):
     assert summary["collision_rate_sd"] == pytest.approx(sqrt(0.125))
     assert summary["low_ttc_fraction_n"] == 1
     assert summary["low_ttc_fraction_sd"] is None
-    assert seeds[0]["ttc_coverage"] == 0.5
+    assert seeds[0]["ttc_coverage"] == 1.0
     assert seeds[1]["ttc_valid_samples"] == 0
     assert seeds[1]["low_ttc_fraction"] is None
     assert seeds[1]["ttc_valid_episodes"] == 0
@@ -125,3 +125,22 @@ def test_csv_rejects_extra_row_fields(tmp_path):
     path.write_text(lines[0] + "\n" + lines[1] + ",extra\n", encoding="utf-8")
     with pytest.raises(ValueError, match="row width"):
         read_csv(path, EPISODE_SCHEMA)
+
+
+def test_nonclosing_exposure_is_not_missing_or_a_closing_only_denominator(tmp_path):
+    rows = [synthetic_episode(seed=seed, ttc=None) for seed in (11, 22, 33)]
+    path = tmp_path / "SYNTHETIC_nonclosing.csv"
+    write_csv(path, rows, EPISODE_SCHEMA)
+    seeds, treatments = aggregate_episodes(read_csv(path, EPISODE_SCHEMA))
+    assert all(seed["ttc_exposure_samples"] == 2 and seed["ttc_valid_samples"] == 0 for seed in seeds)
+    assert treatments[0]["low_ttc_fraction_mean"] == treatments[0]["low_ttc_fraction_sd"] == 0
+    assert treatments[0]["low_ttc_fraction_n"] == 3
+    assert treatments[0]["mean_min_ttc_s_mean"] is None
+    assert treatments[0]["ttc_status_not_closing_samples"] == 6
+
+
+def test_old_schema_cannot_be_silently_reinterpreted(tmp_path):
+    row = synthetic_episode()
+    row["config_version"] = 2
+    with pytest.raises(ValueError, match="old denominator"):
+        write_csv(tmp_path / "SYNTHETIC_old.csv", [row], EPISODE_SCHEMA)

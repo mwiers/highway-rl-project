@@ -16,8 +16,8 @@ from highway_rl.results import EPISODE_SCHEMA, read_csv
 def synthetic_backend(monkeypatch):
     """No actual PPO construction, training or simulator is used by this backend."""
     environments, models = [], []
-    def factory(config, treatment):
-        assert treatment == "M0"
+    def factory(config, treatment, **kwargs):
+        assert treatment in ("M0", "M1", "M2")
         environment = SyntheticEnvironment()
         environments.append(environment)
         return environment
@@ -146,6 +146,7 @@ def test_mocked_training_callback_checkpoint_manifest_and_reload(synthetic_confi
 
 def test_heldout_evaluation_mocked_only_after_protocol_freeze(synthetic_config, synthetic_config_path, synthetic_backend):
     synthetic_config["execution"].update(mode="experiment", integration_verified=True)
+    synthetic_config["evaluation"]["protocol_frozen"] = True
     synthetic_config["evaluation"].update(protocol_frozen=True, final_authorized=True)
     run = train.train_run(synthetic_config, synthetic_config_path, "M0", 11)
     evaluate.evaluate_run(synthetic_config, synthetic_config_path, "M0", 11, "final")
@@ -170,9 +171,11 @@ def test_failed_mock_training_closes_environment_and_records_error(synthetic_con
     assert not (run / "final_model.zip").exists()
 
 
-def test_all_preflights_unimplemented_treatments_before_partial_run(synthetic_config, tmp_path, monkeypatch):
+def test_all_preflights_incomplete_treatments_before_partial_run(synthetic_config, tmp_path, monkeypatch):
     import yaml
     synthetic_config["execution"].update(mode="experiment", integration_verified=True)
+    synthetic_config["evaluation"]["protocol_frozen"] = True
+    synthetic_config["reward"]["ttc"]["reference"] = None  # TEST ONLY incomplete treatment.
     path = tmp_path / "SYNTHETIC.yaml"
     path.write_text(yaml.safe_dump(synthetic_config), encoding="utf-8")
     runner = Mock(side_effect=AssertionError("No partial matrix runs"))
@@ -193,3 +196,55 @@ def test_mocked_budget_overshoot_is_recorded_as_failure(synthetic_config, synthe
     manifest = json.loads((run / "manifest.json").read_text())
     assert manifest["status"] == "failed" and manifest["actual_timesteps"] == 6
     assert not (run / "final_model.zip").exists()
+
+
+def test_exact_selected_validation_schedule_uses_environment_steps(selected_config, tmp_path, monkeypatch):
+    from types import SimpleNamespace
+    saver = Mock()
+    monkeypatch.setattr(train, "save_evaluation", saver)
+    callback = train.ValidationCallback(selected_config, tmp_path / "SYNTHETIC", "M0", 11, "SYNTHETIC", 204800)
+    callback.model = SimpleNamespace(logger=Mock())
+    for boundary in range(20480, 204801, 20480):
+        for actual_step in (boundary - 1, boundary, boundary + 1):
+            callback.num_timesteps = actual_step
+            assert callback._on_step()
+    assert [call.kwargs["timesteps"] for call in saver.call_args_list] == list(range(20480, 204800, 20480))
+    # The final 204800-step evaluation is performed after the final update by train_run.
+
+
+def test_nine_mocked_policies_have_independent_construction_and_shared_settings(synthetic_config, tmp_path, synthetic_backend):
+    import yaml
+    environments, models = synthetic_backend
+    synthetic_config["execution"].update(mode="experiment", integration_verified=True)
+    synthetic_config["evaluation"]["protocol_frozen"] = True
+    synthetic_config["training"]["training_seeds"] = [11, 22, 33]
+    path = tmp_path / "configs" / "SYNTHETIC.yaml"
+    path.parent.mkdir()
+    path.write_text(yaml.safe_dump(synthetic_config), encoding="utf-8")
+    train.main(["--config", str(path), "--all"])
+    assert len(models) == len({id(model) for model in models}) == 9
+    assert [model.kwargs["seed"] for model in models] == [11, 22, 33] * 3
+    assert all(model.kwargs["n_steps"] == 2 for model in models)  # Canned TEST ONLY budget/rollout.
+    assert all(env.closed for env in environments)
+    root = Path(synthetic_config["output"]["root"]) / "runs"
+    manifests = [json.loads(p.read_text()) for p in root.glob("*/seed_*/manifest.json")]
+    assert len({manifest["model_id"] for manifest in manifests}) == 9
+    assert all(manifest["model_selection"] == "final_step" and manifest["actual_timesteps"] == 4 for manifest in manifests)
+
+
+def test_replay_is_guarded_before_loading_or_constructing(synthetic_config, synthetic_config_path, monkeypatch):
+    factory = Mock(side_effect=AssertionError("No replay without explicit permission"))
+    monkeypatch.setattr(evaluate, "make_run_environment", factory)
+    with pytest.raises(ConfigError, match="replay_authorized"):
+        evaluate.evaluate_run(synthetic_config, synthetic_config_path, "M0", 11, "validation", replay_scenario=101)
+    factory.assert_not_called()
+
+
+def test_authorized_replay_uses_only_native_fake_environment(synthetic_config, synthetic_backend):
+    environments, _ = synthetic_backend
+    synthetic_config["execution"]["replay_authorized"] = True  # TEST ONLY, in-memory copy.
+    predictor = SyntheticPredictor()
+    evaluate.replay_policy(predictor, synthetic_config, "M2", 11, "validation", 101)
+    assert environments[0].resets == [101]
+    assert environments[0].closed and environments[0].steps == 2
+    assert predictor.predictions == [True, True]

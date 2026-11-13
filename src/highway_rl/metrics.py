@@ -2,7 +2,7 @@
 
 from math import cos, isclose, isfinite
 
-from .safety import sample_environment
+from .safety import SAFETY_STATUSES, sample_environment
 
 
 def collect_state(env, config):
@@ -16,9 +16,11 @@ def collect_state(env, config):
     return {
         "sim_time_s": float(native.time), "ego_speed_mps": speed,
         "lane_index": str(ego.lane_index[2]), "collision": bool(ego.crashed),
+        "occupied_lanes": "|".join(map(str, sample.occupied_lanes)) or "none",
         "ttc_s": sample.ttc_s, "thw_s": sample.thw_s,
         "ttc_applicable": sample.ttc_s is not None,
         "thw_applicable": sample.thw_s is not None,
+        "ttc_exposure": sample.ttc_exposure, "thw_exposure": sample.thw_exposure,
         "ttc_reason": sample.ttc_reason, "thw_reason": sample.thw_reason,
         "lane_transition": sample.lane_transition,
     }
@@ -27,7 +29,7 @@ def collect_state(env, config):
 def summarize_episode(steps, *, initial_lane, start_time_s, ttc_threshold_s, thw_threshold_s):
     """Summarize all post-step samples, including the final transition once.
 
-    Undefined safety values never enter the low-margin denominator. At the
+    Non-closing leader states enter TTC exposure without a numeric TTC. At the
     fixed 1-Hz policy frequency, arithmetic post-step mean speed is used.
     Lane changes count occupied lane-index transitions, including the first
     transition from the reset lane; commands and target-lane changes do not count.
@@ -68,11 +70,15 @@ def summarize_episode(steps, *, initial_lane, start_time_s, ttc_threshold_s, thw
         if threshold is None or not isfinite(threshold) or threshold <= 0:
             raise ValueError("Low-margin fractions require an explicitly approved positive threshold.")
         values = [row[f"{name}_s"] for row in steps if row[f"{name}_s"] is not None]
-        if any(not isfinite(value) or value <= 0 for value in values):
-            raise ValueError("Applicable safety samples must be finite and positive.")
+        if any(not isfinite(value) or value < 0 for value in values):
+            raise ValueError("Applicable safety samples must be finite and nonnegative.")
         count = len(values)
+        exposure = sum(row[f"{name}_exposure"] for row in steps)
         low_count = sum(value < threshold for value in values)
         result.update({f"min_{name}_s": min(values) if count else None,
                        f"{name}_valid_samples": count, f"low_{name}_samples": low_count,
-                       f"low_{name}_fraction": low_count / count if count else None})
+                       f"{name}_exposure_samples": exposure,
+                       f"low_{name}_fraction": low_count / exposure if exposure else None})
+        for status in SAFETY_STATUSES:
+            result[f"{name}_status_{status}_samples"] = sum(row[f"{name}_reason"] == status for row in steps)
     return result

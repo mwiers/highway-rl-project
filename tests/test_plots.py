@@ -27,7 +27,7 @@ def test_synthetic_csv_plot_outputs_and_labels(tmp_path, monkeypatch):
     monkeypatch.setattr(Axes, "set_ylabel", capture)
     paths = generate_figures(read_csv(path, EPISODE_SCHEMA), validation, tmp_path / "SYNTHETIC_figures")
     assert len(paths) == 3 and all(path.is_file() and path.stat().st_size > 100 for path in paths)
-    assert "Low TTC / applicable TTC samples" in labels
+    assert "Low TTC / eligible-leader samples" in labels
     assert "Collision episodes / all episodes" in labels
     with pytest.raises(FileExistsError):
         generate_figures(final, validation, tmp_path / "SYNTHETIC_figures")

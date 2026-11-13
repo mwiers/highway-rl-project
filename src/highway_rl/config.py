@@ -7,11 +7,18 @@ from math import isfinite
 import yaml
 
 TREATMENTS = ("M0", "M1", "M2")
+CONFIG_VERSION = 3
+METHOD_ID = "bounded_linear_ttc_thw_v1"
+METRIC_VERSION = "footprint_exposure_v1"
 PPO_FIELDS = {
     "learning_rate", "n_steps", "batch_size", "n_epochs", "gamma", "gae_lambda",
     "clip_range", "clip_range_vf", "normalize_advantage", "ent_coef", "vf_coef",
     "max_grad_norm", "use_sde", "sde_sample_freq", "target_kl", "stats_window_size",
+    "rollout_buffer_class", "rollout_buffer_kwargs", "tensorboard_log", "verbose",
 }
+POLICY_FIELDS = {"net_arch", "activation_fn", "optimizer_class", "optimizer_kwargs", "ortho_init",
+                 "features_extractor_class", "features_extractor_kwargs", "share_features_extractor",
+                 "normalize_images", "log_std_init", "full_std", "use_expln", "squash_output"}
 
 
 class ConfigError(ValueError):
@@ -56,14 +63,21 @@ def seed_list(value, label):
 
 
 def validate_structure(config):
-    """Validate fixed controls without approving pending experimental values."""
+    """Validate fixed scientific controls without granting execution permission."""
     for key in ("config_version", "environment", "ppo", "training", "evaluation", "reward", "output", "execution"):
         if key not in config:
             raise ConfigError(f"Missing required field: {key}")
         if key != "config_version" and not isinstance(config[key], dict):
             raise ConfigError(f"{key} must be a configuration mapping.")
-    if config["config_version"] != 2:
-        raise ConfigError("Unsupported config_version; expected 2.")
+    if config["config_version"] != CONFIG_VERSION:
+        raise ConfigError("Unsupported config_version; expected 3 (footprint/exposure schema).")
+    if config.get("method_id") != METHOD_ID or config.get("metric_version") != METRIC_VERSION:
+        raise ConfigError("Missing/unsupported method_id or metric_version.")
+    if not config.get("source_specification"):
+        raise ConfigError("source_specification must identify the Prompter's method specification.")
+    references = config.get("references")
+    if not isinstance(references, dict) or any(not str(references.get(f"R{i}", "")).startswith("https://") for i in range(1, 7)):
+        raise ConfigError("references must include source URLs R1 through R6.")
     if config.get("algorithm") != {"name": "PPO", "policy": "MlpPolicy"}:
         raise ConfigError("The shared algorithm must remain PPO / MlpPolicy.")
     # Class-method inspection is safe: do not instantiate this class here.
@@ -90,14 +104,24 @@ def validate_structure(config):
 
 
 def validate_measurement(config):
+    """Validate the selected metric conventions independently of execution permission."""
     geometry = config["reward"].get("geometry", {})
     if geometry.get("approved") is not True or geometry.get("convention") != "occupied_lane_projected_rectangles_v1":
         raise ConfigError("reward.geometry requires approval of the documented physical gap/lane convention.")
     for name in ("ttc_threshold_s", "thw_threshold_s"):
         positive(config["evaluation"].get(name), f"evaluation.{name}")
+    if geometry.get("overlap_ttc_policy") != "zero_margin":
+        raise ConfigError("geometry.overlap_ttc_policy must implement the Prompter's zero_margin decision.")
+    evaluation = config["evaluation"]
+    if (evaluation.get("ttc_denominator") != "eligible_leader_geometry_including_not_closing"
+            or evaluation.get("thw_denominator") != "eligible_leader_geometry_positive_ego_speed"):
+        raise ConfigError("Exposure denominators must match the selected leader/geometry convention.")
+    if evaluation.get("threshold_references") != {"ttc": "R2", "thw": "R3"}:
+        raise ConfigError("Evaluation threshold_references must identify R2 (TTC) and R3 (THW).")
 
 
 def validate_treatment(config, treatment):
+    """Validate native M0 or the selected bounded-linear M1/M2 reward terms."""
     if treatment not in TREATMENTS:
         raise ConfigError(f"Unknown treatment: {treatment}")
     if treatment == "M0":
@@ -111,29 +135,24 @@ def validate_treatment(config, treatment):
         positive(term.get("penalty_weight"), f"reward.{name}.penalty_weight")
         if not term.get("shape") or not term.get("reference"):
             raise ConfigError(f"reward.{name} needs an approved shape and literature reference.")
-    # No numerical curve is inferred from a name in YAML.
-    raise ConfigError("M1/M2 penalty curves are intentionally unimplemented until the literature-supported function is approved.")
+        if term["shape"] != "bounded_linear" or term["reference"] not in config.get("references", {}):
+            raise ConfigError(f"reward.{name} needs the implemented bounded_linear shape and a defined reference.")
+        if term["penalty_weight"] > 1:
+            raise ConfigError(f"reward.{name}.penalty_weight must be <= 1.")
+    if reward.get("final_floor") != 0:
+        raise ConfigError("M1/M2 final_floor must be zero; M0 is never clipped.")
 
 
-def validate_run(config, treatment, seed, *, purpose, split="validation", timesteps=None):
-    """Fail closed before files, model loading, environment creation or seeding."""
-    require_authorized(config)
+def validate_completeness(config, treatment):
+    """Check the complete scientific configuration without granting execution."""
     validate_structure(config)
     validate_treatment(config, treatment)
     validate_measurement(config)
-    mode = config["execution"].get("mode")
-    if mode not in ("verification", "experiment"):
-        raise ConfigError("execution.mode must be explicitly approved as verification or experiment.")
-    if mode == "experiment" and config["execution"].get("integration_verified") is not True:
-        raise ConfigError("Real integration verification must pass before experiment mode.")
     training, evaluation, ppo = (config[k] for k in ("training", "evaluation", "ppo"))
     for label, block in (("training", training), ("evaluation", evaluation), ("ppo", ppo)):
         if block.get("approved") is not True:
             raise ConfigError(f"{label}.approved must be true after Prompter approval.")
     seeds = seed_list(training.get("training_seeds"), "training.training_seeds")
-    positive(seed, "selected training seed", integer=True, zero=True)
-    if seed not in seeds:
-        raise ConfigError("The selected training seed is not in training.training_seeds.")
     validation = seed_list(evaluation.get("validation_scenario_seeds"), "evaluation.validation_scenario_seeds")
     final = seed_list(evaluation.get("final_scenario_seeds"), "evaluation.final_scenario_seeds")
     if set(seeds) & (set(validation) | set(final)) or set(validation) & set(final):
@@ -143,11 +162,15 @@ def validate_run(config, treatment, seed, *, purpose, split="validation", timest
         if evaluation.get(name) != len(scenarios):
             raise ConfigError(f"evaluation.{name} must equal its scenario seed list length.")
     positive(evaluation.get("eval_frequency"), "evaluation.eval_frequency", integer=True)
-    positive(training.get("checkpoint_frequency"), "training.checkpoint_frequency", integer=True, zero=True)
+    if training.get("checkpoint_frequency") is not None:
+        positive(training["checkpoint_frequency"], "training.checkpoint_frequency", integer=True, zero=True)
     if ppo.get("n_envs") != 1 or type(ppo.get("n_envs")) is not int:
         raise ConfigError("Only explicitly approved ppo.n_envs=1 is supported.")
     if ppo.get("device") not in ("cpu", "cuda", "auto"):
         raise ConfigError("Select an explicit ppo.device: cpu, cuda or auto.")
+    from importlib.metadata import version
+    if ppo.get("library_version") != version("stable-baselines3"):
+        raise ConfigError("ppo.library_version differs from the installed SB3 version.")
     params = ppo.get("hyperparameters")
     if not isinstance(params, dict) or set(params) != PPO_FIELDS:
         raise ConfigError(f"ppo.hyperparameters must explicitly contain {sorted(PPO_FIELDS)}.")
@@ -155,6 +178,8 @@ def validate_run(config, treatment, seed, *, purpose, split="validation", timest
         positive(params.get(name), f"ppo.hyperparameters.{name}", integer=True)
     for name in ("learning_rate", "clip_range", "max_grad_norm"):
         positive(params.get(name), f"ppo.hyperparameters.{name}")
+    if params["clip_range"] >= 1:
+        raise ConfigError("PPO clip_range must be < 1.")
     for name in ("gamma", "gae_lambda"):
         positive(params.get(name), f"ppo.hyperparameters.{name}")
         if params[name] > 1:
@@ -169,7 +194,7 @@ def validate_run(config, treatment, seed, *, purpose, split="validation", timest
     if params["batch_size"] <= 1 or params["n_steps"] < params["batch_size"] or params["n_steps"] % params["batch_size"]:
         raise ConfigError("n_steps must be a multiple of batch_size (> 1) for the single-env PPO rollout.")
     policy = ppo.get("policy_kwargs")
-    if (not isinstance(policy, dict) or set(policy) != {"net_arch", "activation_fn", "optimizer_class", "optimizer_kwargs", "ortho_init"}
+    if (not isinstance(policy, dict) or set(policy) != POLICY_FIELDS
             or policy["activation_fn"] != "Tanh" or policy["optimizer_class"] != "Adam"
             or not isinstance(policy["ortho_init"], bool)):
         raise ConfigError("Explicit MLP net_arch, Tanh, Adam, optimizer_kwargs and ortho_init are required.")
@@ -183,7 +208,45 @@ def validate_run(config, treatment, seed, *, purpose, split="validation", timest
     if not isinstance(policy["optimizer_kwargs"], dict) or set(policy["optimizer_kwargs"]) != {"eps"}:
         raise ConfigError("Explicit Adam optimizer_kwargs.eps is required.")
     positive(policy["optimizer_kwargs"]["eps"], "Adam eps")
+    for name in ("rollout_buffer_class", "rollout_buffer_kwargs", "tensorboard_log"):
+        if params[name] is not None:
+            raise ConfigError(f"Unselected PPO customization: {name} must remain null.")
+    positive(params["verbose"], "PPO verbose", integer=True, zero=True)
+    if params["verbose"] > 2:
+        raise ConfigError("PPO verbose must be 0, 1 or 2.")
+    if (policy["features_extractor_class"] != "FlattenExtractor" or policy["features_extractor_kwargs"] != {}
+            or policy["share_features_extractor"] is not True or policy["normalize_images"] is not True
+            or policy["log_std_init"] != 0 or policy["full_std"] is not True
+            or policy["use_expln"] is not False or policy["squash_output"] is not False):
+        raise ConfigError("Unspecified policy settings must preserve the recorded native MLP defaults.")
     budget = positive(training.get("total_timesteps"), "training.total_timesteps", integer=True)
+    if budget % params["n_steps"]:
+        raise ConfigError("Budget must be an exact multiple of n_steps; PPO must not silently overshoot.")
+    if evaluation["eval_frequency"] % params["n_steps"]:
+        raise ConfigError("eval_frequency must align with complete PPO rollouts.")
+    return budget
+
+
+def validate_run(config, treatment, seed, *, purpose, split="validation", timesteps=None):
+    """Gate actual execution before files, model loading or simulator construction."""
+    require_authorized(config)
+    budget = validate_completeness(config, treatment)
+    training, evaluation = config["training"], config["evaluation"]
+    positive(seed, "selected training seed", integer=True, zero=True)
+    if seed not in training["training_seeds"]:
+        raise ConfigError("The selected training seed is not in training.training_seeds.")
+    mode = config["execution"].get("mode")
+    if mode not in ("verification", "experiment"):
+        raise ConfigError("execution.mode must be explicitly approved as verification or experiment.")
+    if mode == "verification" and treatment not in config["execution"].get("verification_treatments", []):
+        raise ConfigError(f"Treatment {treatment} is not authorized for verification checks.")
+    if mode == "experiment":
+        if config["execution"].get("integration_verified") is not True:
+            raise ConfigError("Real integration verification must pass before experiment mode.")
+        if evaluation.get("protocol_frozen") is not True:
+            raise ConfigError("Freeze the scientific protocol before experiment execution.")
+        if purpose == "train" and config["execution"].get("full_training_authorized") is not True:
+            raise ConfigError("Full training requires explicit authorization after timing/budget review.")
     if purpose == "train" and mode == "verification":
         limit = positive(training.get("short_run_max_timesteps"), "training.short_run_max_timesteps", integer=True)
         if timesteps is None:
@@ -194,7 +257,7 @@ def validate_run(config, treatment, seed, *, purpose, split="validation", timest
         budget = timesteps
     elif timesteps is not None:
         raise ConfigError("--timesteps is only allowed for an approved verification short run.")
-    if budget % params["n_steps"]:
+    if budget % config["ppo"]["hyperparameters"]["n_steps"]:
         raise ConfigError("Budget must be an exact multiple of n_steps; PPO must not silently overshoot.")
     if split not in ("validation", "final"):
         raise ConfigError("Evaluation split must be validation or final.")
@@ -216,5 +279,7 @@ def ppo_kwargs(config):
     policy = deepcopy(config["ppo"]["policy_kwargs"])
     policy["activation_fn"] = torch.nn.Tanh
     policy["optimizer_class"] = torch.optim.Adam
+    from stable_baselines3.common.torch_layers import FlattenExtractor
+    policy["features_extractor_class"] = FlattenExtractor
     values["policy_kwargs"] = policy
     return values

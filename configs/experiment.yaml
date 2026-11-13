@@ -1,12 +1,25 @@
-# Step 1: verified native baseline only. Unapproved decisions use null, not zero.
-# Native null defaults are explained inline.
-stage: 2
-config_version: 2
+# Step 3: selected scientific design; real execution is still NOT authorized.
+stage: 3
+config_version: 3
+method_id: bounded_linear_ttc_thw_v1
+metric_version: footprint_exposure_v1
+source_specification: CODEX_FINAL_TECHNICAL_HANDOFF.md (2026-11-12)
+references:
+  R1: https://doi.org/10.3390/en16083490
+  R2: https://www.fhwa.dot.gov/publications/research/safety/08050/
+  R3: https://www.icbc.com/road-safety/crashes-happen/high-risk-driving
+  R4: https://doi.org/10.1016/S0001-4575(02)00022-2
+  R5: https://arxiv.org/abs/1707.06347
+  R6: https://jmlr.org/papers/v22/20-1364.html
 
 execution:
   authorized: false  # Only the Prompter may enable real simulation execution.
   mode: null  # approval required: verification or experiment
   integration_verified: false
+  integration_tests_authorized: false
+  verification_treatments: []  # Prompter authorizes M0 first, then M1/M2 checks.
+  full_training_authorized: false
+  replay_authorized: false
 
 environment:
   id: highway-v0
@@ -50,33 +63,33 @@ reward:
   active_model: M0  # Legacy native factory; new CLIs select treatment explicitly.
   variants:
     M0: native
-    M1: native_plus_ttc_pending
-    M2: native_plus_ttc_plus_thw_pending
-  # Require literature support and student agreement before implementation.
-  ttc: {threshold_s: null, shape: null, penalty_weight: null, reference: null}
-  thw: {threshold_s: null, shape: null, penalty_weight: null, reference: null}
+    M1: bounded_linear_ttc
+    M2: bounded_linear_ttc_plus_thw
+  ttc: {threshold_s: 2.0, shape: bounded_linear, penalty_weight: 0.25, reference: R1}
+  thw: {threshold_s: 3.0, shape: bounded_linear, penalty_weight: 0.10, reference: R3}
+  final_floor: 0.0  # M1/M2 only, AFTER native reward minus safety penalties.
+  engineering_choices: [linear_shape, penalty_weights, zero_floor]
   leader_selection: null  # Legacy placeholders: use geometry.convention, not these.
   gap_definition: null
   undefined_measurement_representation: python_none_csv_blank_json_null
-  approved: false
-  missing_value_handling: null  # Separate reward decision, not a numeric default.
+  approved: true  # Scientific selection, NEVER permission to execute.
+  missing_value_handling: neutral
   geometry:
-    approved: false
-    convention: null
-    # Proposed, NOT selected: occupied_lane_projected_rectangles_v1 (see guide).
+    approved: true
+    convention: occupied_lane_projected_rectangles_v1
+    overlap_ttc_policy: zero_margin  # Prompter: overlap overrides non-closing TTC.
 
 algorithm:
   name: PPO
   policy: MlpPolicy
 
 ppo:
-  approved: false
-  device: null
-  n_envs: null  # This implementation supports exactly one after approval.
-  hyperparameters: null
-  policy_kwargs: null
-  # Inspected SB3 2.9.2 defaults: candidates ONLY; not used as fallback values.
-  proposed_defaults:
+  approved: true
+  device: cpu
+  n_envs: 1
+  library_version: 2.9.2
+  # Table B plus the inspected, unchanged remaining SB3 defaults.
+  hyperparameters:
     learning_rate: 0.0003
     n_steps: 2048
     batch_size: 64
@@ -93,44 +106,63 @@ ppo:
     sde_sample_freq: -1
     target_kl: null
     stats_window_size: 100
-  proposed_policy_kwargs:
+    rollout_buffer_class: null
+    rollout_buffer_kwargs: null
+    tensorboard_log: null
+    verbose: 0
+  policy_kwargs:
     net_arch: {pi: [64, 64], vf: [64, 64]}
     activation_fn: Tanh
     optimizer_class: Adam
     optimizer_kwargs: {eps: 0.00001}
     ortho_init: true
+    features_extractor_class: FlattenExtractor
+    features_extractor_kwargs: {}
+    share_features_extractor: true
+    normalize_images: true
+    log_std_init: 0.0
+    full_std: true
+    use_expln: false
+    squash_output: false
 
 training:
-  approved: false
+  approved: true  # Selected design; full budget approval follows a later pilot.
   seeds: null  # Legacy Step 1 field; leave null. Use training_seeds below.
-  training_seeds: null
-  total_timesteps: null
-  short_run_max_timesteps: null
-  checkpoint_frequency: null  # Explicit 0 disables recovery checkpoints.
+  training_seeds: [11, 22, 33]
+  total_timesteps: 204800  # 100 rollouts; selected, NOT authorized for execution.
+  short_run_max_timesteps: 2048  # Prompter-selected limit; execution remains disabled.
+  checkpoint_frequency: 0  # Prompter: final-step weights only; validation still required.
   checkpoint_selection: final_step
 
 evaluation:
-  approved: false
+  approved: true
   protocol_frozen: false
   final_authorized: false
-  validation_scenario_seeds: null
-  final_scenario_seeds: null
-  eval_frequency: null
-  validation_episodes: null
-  final_episodes: null
+  validation_scenario_seeds: [1000, 1001, 1002, 1003, 1004, 1005, 1006, 1007, 1008, 1009,
+                              1010, 1011, 1012, 1013, 1014, 1015, 1016, 1017, 1018, 1019]
+  final_scenario_seeds: [2000, 2001, 2002, 2003, 2004, 2005, 2006, 2007, 2008, 2009,
+                         2010, 2011, 2012, 2013, 2014, 2015, 2016, 2017, 2018, 2019,
+                         2020, 2021, 2022, 2023, 2024, 2025, 2026, 2027, 2028, 2029,
+                         2030, 2031, 2032, 2033, 2034, 2035, 2036, 2037, 2038, 2039,
+                         2040, 2041, 2042, 2043, 2044, 2045, 2046, 2047, 2048, 2049,
+                         2050, 2051, 2052, 2053, 2054, 2055, 2056, 2057, 2058, 2059,
+                         2060, 2061, 2062, 2063, 2064, 2065, 2066, 2067, 2068, 2069,
+                         2070, 2071, 2072, 2073, 2074, 2075, 2076, 2077, 2078, 2079,
+                         2080, 2081, 2082, 2083, 2084, 2085, 2086, 2087, 2088, 2089,
+                         2090, 2091, 2092, 2093, 2094, 2095, 2096, 2097, 2098, 2099]
+  eval_frequency: 20480
+  validation_episodes: 20
+  final_episodes: 100
   deterministic_actions: true
   sampling: post_policy_step
   lane_changes: occupied_lane_index_transitions
-  ttc_threshold_s: null
-  thw_threshold_s: null
+  ttc_threshold_s: 1.5  # R2 simplified sampled-state proxy, NOT full SSAM.
+  thw_threshold_s: 3.0  # R3 highway following-gap guidance.
+  threshold_references: {ttc: R2, thw: R3}
+  ttc_denominator: eligible_leader_geometry_including_not_closing
+  thw_denominator: eligible_leader_geometry_positive_ego_speed
 
 output:
   root: results  # Resolved relative to this config's repository, not the shell CWD.
 
-# Planning values only; not executable training/evaluation settings.
-provisional_plan:
-  training_seeds_per_model: 3
-  training_timesteps: 200000
-  evaluation_interval_timesteps: 20000
-  checkpoint_evaluation_episodes: 20
-  final_evaluation_episodes: 100
+# Earlier provisional 200000/20000 budgets are superseded by Table C above.
