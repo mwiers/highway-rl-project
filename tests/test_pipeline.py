@@ -54,12 +54,15 @@ def synthetic_backend(monkeypatch):
                 path = Path(str(path) + ".zip")
             path.parent.mkdir(parents=True, exist_ok=True)
             with path.open("xb") as stream:
-                stream.write(b"SYNTHETIC MOCK FILE: NOT A TRAINED MODEL")
+                stream.write(b"SYNTHETIC MOCK FILE: NOT A TRAINED MODEL\n")
+                stream.write(json.dumps({"num_timesteps": self.num_timesteps}).encode("utf-8"))
 
         @classmethod
         def load(cls, path, **kwargs):
             assert Path(path).read_bytes().startswith(b"SYNTHETIC")
-            return cls(**kwargs)
+            model = cls(**kwargs)
+            model.num_timesteps = json.loads(Path(path).read_bytes().split(b"\n", 1)[1])["num_timesteps"]
+            return model
     import stable_baselines3
     monkeypatch.setattr(stable_baselines3, "PPO", SyntheticPPO)
     monkeypatch.setattr(train, "PPO", SyntheticPPO)
@@ -248,3 +251,129 @@ def test_authorized_replay_uses_only_native_fake_environment(synthetic_config, s
     assert environments[0].resets == [101]
     assert environments[0].closed and environments[0].steps == 2
     assert predictor.predictions == [True, True]
+
+
+def test_installed_ppo_untrained_save_load_predict_never_resets_or_steps(selected_config, tmp_path):
+    """Use installed SB3 and real serialization, with no learning or environment calls."""
+    import numpy as np
+    from stable_baselines3 import PPO
+    from stable_baselines3.common.monitor import Monitor
+    from highway_rl.config import ppo_kwargs
+    env = SyntheticEnvironment()
+    env.reset = Mock(side_effect=AssertionError("Even synthetic reset is unnecessary for PPO construction"))
+    env.step = Mock(side_effect=AssertionError("No environment stepping in this library check"))
+    model = PPO("MlpPolicy", Monitor(env), seed=11, device="cpu", **ppo_kwargs(selected_config))
+    try:
+        observation = np.zeros((5, 5), dtype=np.float32)
+        action, _ = model.predict(observation, deterministic=True)
+        path = tmp_path / "SYNTHETIC_UNTRAINED_POLICY.zip"
+        model.save(path)
+        restored = PPO.load(path, device="cpu")
+        repeated, _ = restored.predict(observation, deterministic=True)
+        assert int(action) == int(repeated)
+        assert model.num_timesteps == restored.num_timesteps == 0
+        assert model.n_steps == 2048 and model.batch_size == 64
+        assert model.policy.net_arch == {"pi": [64, 64], "vf": [64, 64]}
+        env.reset.assert_not_called()
+        env.step.assert_not_called()
+    finally:
+        model.get_env().close()
+
+
+def test_final_matrix_preflight_fails_before_any_partial_evaluation(synthetic_config, synthetic_config_path, synthetic_backend, monkeypatch, capsys):
+    synthetic_config["execution"].update(mode="experiment", integration_verified=True)
+    synthetic_config["evaluation"].update(protocol_frozen=True, final_authorized=True)
+    train.train_run(synthetic_config, synthetic_config_path, "M0", 11)
+    import yaml
+    synthetic_config_path.write_text(yaml.safe_dump(synthetic_config), encoding="utf-8")
+    runner = Mock(side_effect=AssertionError("Must not evaluate the first model if a later model is absent"))
+    monkeypatch.setattr(evaluate, "evaluate_run", runner)
+    with pytest.raises(SystemExit) as error:
+        evaluate.main(["--config", str(synthetic_config_path), "--split", "final", "--all"])
+    assert error.value.code == 2
+    assert "Missing completed training run for M0, seed 22" in capsys.readouterr().err
+    runner.assert_not_called()
+    assert not (Path(synthetic_config["output"]["root"]) / "runs/M0/seed_11/final").exists()
+
+
+@pytest.mark.parametrize("problem", ["weights", "budget", "identity", "snapshot"])
+def test_model_preflight_refuses_inconsistent_artifacts(synthetic_config, synthetic_config_path, synthetic_backend, problem):
+    run = train.train_run(synthetic_config, synthetic_config_path, "M0", 11, timesteps=4)
+    manifest = json.loads((run / "manifest.json").read_text())
+    if problem == "weights":
+        (run / "final_model.zip").write_bytes(b"SYNTHETIC changed weights")
+    elif problem == "budget":
+        manifest["actual_timesteps"] = 2
+    elif problem == "identity":
+        manifest["training_seed"] = 22
+    else:
+        (run / "config_snapshot.json").write_text("{}", encoding="utf-8")
+    (run / "manifest.json").write_text(json.dumps(manifest), encoding="utf-8")
+    with pytest.raises(ConfigError):
+        evaluate.validate_model_artifacts(synthetic_config, synthetic_config_path, "M0", 11)
+
+
+def test_complete_nine_policy_900_episode_report_workflow_is_synthetic_only(synthetic_config, tmp_path, synthetic_backend, monkeypatch):
+    """Exercise public train/evaluate/plot CLIs with fake learning and canned states."""
+    import csv
+    import yaml
+    from highway_rl import plots
+    environments, _ = synthetic_backend
+    synthetic_config["execution"].update(mode="experiment", integration_verified=True)
+    synthetic_config["evaluation"].update(protocol_frozen=True, final_authorized=True,
+                                        validation_scenario_seeds=list(range(1000, 1020)), validation_episodes=20,
+                                        final_scenario_seeds=list(range(2000, 2100)), final_episodes=100)
+    synthetic_config["training"]["training_seeds"] = [11, 22, 33]
+    path = tmp_path / "configs/SYNTHETIC_FINAL_WORKFLOW.yaml"
+    path.parent.mkdir()
+    path.write_text(yaml.safe_dump(synthetic_config), encoding="utf-8")
+    train.main(["--config", str(path), "--all"])
+    evaluate.main(["--config", str(path), "--split", "final", "--all", "--check"])
+    evaluate.main(["--config", str(path), "--split", "final", "--all"])
+    root = Path(synthetic_config["output"]["root"])
+    episodes = [row for file in (root / "runs").glob("*/seed_*/final/episodes.csv") for row in read_csv(file, EPISODE_SCHEMA)]
+    assert len(episodes) == 900
+    for treatment in ("M0", "M1", "M2"):
+        for seed in (11, 22, 33):
+            rows = [row for row in episodes if (row["treatment"], row["training_seed"]) == (treatment, seed)]
+            assert [row["scenario_seed"] for row in rows] == list(range(2000, 2100))
+    # Label the canned-data CLI figure outputs visually as well as by their temp path.
+    from matplotlib.figure import Figure
+    from matplotlib.axes import Axes
+    for owner, name in ((Figure, "suptitle"), (Axes, "set_title")):
+        original = getattr(owner, name)
+        def label_synthetic(self, label, *args, _original=original, **kwargs):
+            return _original(self, "SYNTHETIC TEST DATA — " + label, *args, **kwargs)
+        monkeypatch.setattr(owner, name, label_synthetic)
+    plots.main(["--config", str(path)])
+    assert len(list((root / "figures").glob("*.png"))) == 3
+    with (root / "summaries/final/treatment_summary.csv").open(encoding="utf-8", newline="") as stream:
+        summaries = list(csv.DictReader(stream))
+    assert len(summaries) == 3
+    assert all(row["n_training_seeds"] == "3" and row["n_episodes"] == "300" for row in summaries)
+    assert all(env.closed for env in environments)
+
+
+def test_readonly_final_check_reports_all_missing_models_with_execution_disabled(selected_config, tmp_path, capsys):
+    import yaml
+    selected_config["output"]["root"] = str(tmp_path / "SYNTHETIC_MISSING")
+    path = tmp_path / "SYNTHETIC.yaml"
+    path.write_text(yaml.safe_dump(selected_config), encoding="utf-8")
+    with pytest.raises(SystemExit) as error:
+        evaluate.main(["--config", str(path), "--split", "final", "--all", "--check"])
+    output = capsys.readouterr().err
+    assert error.value.code == 2
+    assert output.count("Missing completed training run") == 9
+    assert not Path(selected_config["output"]["root"]).exists()
+    assert selected_config["execution"]["authorized"] is False
+
+
+def test_readonly_final_check_never_accepts_short_verification_models(synthetic_config, synthetic_config_path, synthetic_backend, capsys):
+    import yaml
+    run = train.train_run(synthetic_config, synthetic_config_path, "M0", 11, timesteps=4)
+    assert (run / "final_model.zip").exists()
+    synthetic_config_path.write_text(yaml.safe_dump(synthetic_config), encoding="utf-8")
+    with pytest.raises(SystemExit) as error:
+        evaluate.main(["--config", str(synthetic_config_path), "--split", "final", "--treatment", "M0", "--seed", "11", "--check"])
+    assert error.value.code == 2
+    assert "Missing completed training run" in capsys.readouterr().err

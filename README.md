@@ -64,6 +64,20 @@ for exact commands, required approvals, deferred tests and schema 3.
 Optional human replay uses `evaluate --replay --scenario-seed 1000` with one
 treatment/training seed and validation split, behind a separate execution gate.
 
+Check final-test model readiness safely, without enabling execution or loading
+any policy:
+
+```powershell
+.\.venv\Scripts\python.exe -m highway_rl.evaluate --config configs/experiment.yaml --split final --all --check
+```
+
+This verifies all nine full-budget final models, manifests, snapshots, weight
+hashes and unused output destinations before an evaluation can start. It reports
+missing models now because no real training has run. See
+[final-test readiness](docs/final_test_readiness.md) for the completed verification
+and exact workflow. The complete 900-episode/report path is tested with synthetic
+fixtures; installed SB3 save/load/predict is tested without environment steps.
+
 See [the inspected baseline and package versions](docs/baseline_environment.md)
 and the [Step 1](docs/step1_handoff.md), [Step 2](docs/step2_handoff.md) and
 [Step 3](docs/step3_handoff.md) handoffs. Step 3 supersedes earlier pending choices.

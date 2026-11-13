@@ -51,6 +51,15 @@ def config_hash(config):
     return hashlib.sha256(json.dumps(config, sort_keys=True, allow_nan=False).encode()).hexdigest()
 
 
+def file_hash(path):
+    """Hash a saved model without loading it or touching simulator state."""
+    digest = hashlib.sha256()
+    with Path(path).open("rb") as stream:
+        for block in iter(lambda: stream.read(1024 * 1024), b""):
+            digest.update(block)
+    return digest.hexdigest()
+
+
 def method_hash(config):
     """Ignore permission/path changes, never changes to scientific settings."""
     methods = deepcopy(config)
@@ -318,6 +327,8 @@ def load_saved_episodes(root, split, config=None):
             continue
         if manifest["status"] != "complete":
             raise ValueError(f"Run is not complete: {run}")
+        if config is not None and manifest.get("method_hash") != method_hash(config):
+            raise ValueError(f"Saved run differs from the selected scientific configuration: {run}")
         records = read_run_evaluation(path, manifest, split)
         rows.extend(records)
     if not rows:
@@ -333,6 +344,9 @@ def load_saved_episodes(root, split, config=None):
                 raise ValueError("Saved scenarios do not match the configured full evaluation split.")
             if any(row["timesteps"] != config["training"]["total_timesteps"] for row in episodes):
                 raise ValueError("A report policy was not trained for the selected common full budget.")
+            for row in episodes:
+                if any(row[f"{measure}_threshold_s"] != config["evaluation"][f"{measure}_threshold_s"] for measure in ("ttc", "thw")):
+                    raise ValueError("Saved evaluation thresholds differ from the configured common protocol.")
     return rows
 
 

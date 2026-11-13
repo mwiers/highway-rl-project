@@ -183,6 +183,27 @@ HighwayEnv construction itself calls reset. There is no CLI bypass.
 
 ## Exact future commands — DO NOT EXECUTE NOW
 
+The following read-only command is safe **now**, without enabling execution:
+
+~~~powershell
+.\.venv\Scripts\python.exe -m highway_rl.evaluate --config configs/experiment.yaml --split final --all --check
+~~~
+
+It validates scientific completeness and every required full-run artifact,
+reporting all missing/invalid models and occupied destinations. It never loads
+a policy, constructs an environment, creates files or changes permissions.
+Exit 2 means artifacts are missing/inconsistent; exit 0 means the artifacts
+pass preflight, not that simulation is authorized. Short verification policies
+are never accepted as full-budget final-test policies. No models exist yet.
+
+Real evaluation preflights the entire requested matrix before loading the first
+policy or consuming any held-out scenario. Checks cover treatment/seed identity,
+completed status, final-step selection, exact common budget, config snapshot and
+method hashes, nonempty weight file and its saved SHA-256. After loading, the
+model's own timestep count must match the manifest. Report loading also checks
+the current method hash and common evaluation thresholds. Existing outputs are
+refused before any evaluation begins.
+
 After the corresponding approvals/flag changes above, from highway-rl/:
 
 ~~~powershell

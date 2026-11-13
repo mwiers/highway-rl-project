@@ -17,7 +17,7 @@ from stable_baselines3.common.monitor import Monitor
 from .config import ConfigError, load_config, output_root, ppo_kwargs, require_authorized, validate_run
 from .environment import make_run_environment
 from .evaluate import save_evaluation
-from .results import config_hash, method_hash, provenance, reserve_run, update_manifest, write_json
+from .results import config_hash, file_hash, method_hash, provenance, reserve_run, update_manifest, write_json
 
 
 class SeededTrainingEnvironment(gym.Wrapper):
@@ -129,6 +129,7 @@ def train_run(config, config_path, treatment, seed, *, timesteps=None):
         model.save(run / "final_model.zip")
         if not (run / "final_model.zip").is_file():
             raise RuntimeError("PPO.save did not produce final_model.zip.")
+        manifest["model_sha256"] = file_hash(run / "final_model.zip")
         save_evaluation(
             run / "validation" / "final", model, config, treatment=treatment, training_seed=seed,
             model_id=model_id, checkpoint_id="final", timesteps=actual,
