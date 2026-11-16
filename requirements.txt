@@ -1,0 +1,11 @@
+# Versions verified in the existing environment; CPU execution is supported.
+gymnasium==1.4.0
+highway-env==1.12.1
+numpy==1.26.4
+PyYAML==6.0.3
+stable-baselines3==2.9.2
+torch==2.14.1
+pandas==2.3.3
+matplotlib==3.10.8
+# Required by the installed PyTorch distribution.
+setuptools==84.2.1
