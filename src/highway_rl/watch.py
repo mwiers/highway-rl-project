@@ -20,7 +20,7 @@ from .config import REWARDS, load_config, positive_int, seed_value, selected_rew
 from .evaluate import latest_models
 from .rewards import SafetyReward
 
-REPORT_CONFIG = Path(__file__).resolve().parents[2] / "configs" / "report.yaml"
+REPORT_CONFIG = Path(__file__).resolve().parents[2] / "experiments/06_pretrained_finetuning_100k/configs/report.yaml"
 ACTIONS = ("LEFT", "IDLE", "RIGHT", "FASTER", "SLOWER")
 
 

@@ -1,0 +1,41 @@
+output_dir: experiments/06_pretrained_finetuning_100k/results
+environment:
+  id: highway-fast-v0
+  high_speed_reward: 0.4
+training:
+  steps: 100000
+  seed: 0
+  checkpoint_steps: [5000, 25000, 50000, 75000, 100000]
+  progress_interval_steps: 1000
+  save_replay_buffer: true
+evaluation:
+  episodes: 50
+  seed_start: 42000
+  ttc_threshold_s: 1.5
+  thw_threshold_s: 3.0
+rewards:
+  ttc_threshold_s: 2.0
+  thw_threshold_s: 3.0
+  ttc_weight: 0.25
+  thw_weight: 0.1
+pretrained:
+  checkpoint: experiments/04_pretrained_baseline/inputs/manuelFabiano__highway-fast-v0/c15ab742d51e240e094f426e4a4fe878396bd540/dqn_highway_fast.zip
+  sha256: 4b261cb3272aeeee0d420360a63a0514d8157e1dc51166fd46ba9344b42c98c3
+  learning_rate: 0.0001
+  learning_starts: 100
+  exploration_initial_eps: 0.1
+  exploration_final_eps: 0.03
+  # Same 1,000-step decay as the 5,000-step pilots: 1000 / 100000.
+  exploration_fraction: 0.01
+study:
+  training_seeds: [0, 1, 2]
+  development: {episodes: 50, seed_start: 42000}
+  test: {episodes: 100, seed_start: 50000}
+  frozen_model: experiments/04_pretrained_baseline/results/confirmation/models/public_dqn_frozen.zip
+  convergence:
+    checkpoint_steps: [50000, 75000, 100000]
+    collision_range_pp: 4.0
+    speed_range_mps: 0.5
+    low_ttc_range_pp: 3.0
+    low_thw_range_pp: 3.0
+    interpretation: Descriptive aggregate stability tolerances; not a statistical proof of convergence.

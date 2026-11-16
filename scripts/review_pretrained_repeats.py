@@ -46,8 +46,10 @@ class RewardAudit(gym.Wrapper):
 
 
 def main():
+    import argparse
+    argparse.ArgumentParser(description=__doc__).parse_args()
     torch.set_num_threads(1)
-    config = load_config("configs/pretrained.yaml")
+    config = load_config("experiments/05_pretrained_finetuning_5k/configs/pretrained.yaml")
     base = Path(config["output_dir"])
     root = base / "repeats"
     manifest = json.loads((root / "study.json").read_text())

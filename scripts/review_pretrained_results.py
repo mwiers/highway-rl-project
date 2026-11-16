@@ -65,7 +65,7 @@ def main():
     parser.add_argument("--seed", type=seed_value, default=0)
     args = parser.parse_args()
     torch.set_num_threads(1)
-    config = load_config("configs/pretrained.yaml")
+    config = load_config("experiments/05_pretrained_finetuning_5k/configs/pretrained.yaml")
     model_root = Path(config["output_dir"])
     original_study = json.loads((model_root / "study.json").read_text())
     root = model_root if args.seed == 0 else model_root / "repeats" / f"seed{args.seed}"
