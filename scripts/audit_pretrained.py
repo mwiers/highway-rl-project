@@ -99,13 +99,13 @@ def main():
     parser.add_argument("--checkpoint", type=Path, required=True)
     parser.add_argument("--episodes", type=int, default=10)
     parser.add_argument("--seed-start", type=int, default=40000)
-    parser.add_argument("--output-dir", type=Path, default=Path("results/pretrained_audit"))
+    parser.add_argument("--output-dir", type=Path, default=Path("experiments/04_pretrained_baseline/results"))
     parser.add_argument("--controls", action="store_true")
     parser.add_argument("--control-ppo", type=Path)
     args = parser.parse_args()
     started = time.perf_counter()
     torch.set_num_threads(1)
-    config = deepcopy(load_config("configs/fast.yaml"))
+    config = deepcopy(load_config("experiments/04_pretrained_baseline/configs/audit.yaml"))
     config["environment"] = {"id": "highway-fast-v0"}  # native reward 0.4, no task modifications
     config["output_dir"] = str(args.output_dir)
     root = args.output_dir

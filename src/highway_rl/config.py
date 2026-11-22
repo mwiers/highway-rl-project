@@ -7,7 +7,7 @@ from pathlib import Path
 import yaml
 
 REWARDS = ("M0", "M1", "M2")
-DEFAULT_CONFIG = Path(__file__).resolve().parents[2] / "configs" / "experiment.yaml"
+DEFAULT_CONFIG = Path(__file__).resolve().parents[2] / "experiments/01_native_ppo/configs/experiment.yaml"
 
 
 def positive_int(value):

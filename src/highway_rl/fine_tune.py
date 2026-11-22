@@ -173,7 +173,7 @@ def fine_tune_model(config, reward, *, seed=None, steps=None):
 
 def main(argv=None):
     parser = argparse.ArgumentParser(description=__doc__)
-    parser.add_argument("--config", type=Path, default=Path("configs/pretrained.yaml"))
+    parser.add_argument("--config", type=Path, default=Path("experiments/05_pretrained_finetuning_5k/configs/pretrained.yaml"))
     parser.add_argument("--reward", choices=(*REWARDS, "all"), default="all")
     parser.add_argument("--seed", type=seed_value)
     parser.add_argument("--steps", type=positive_int)

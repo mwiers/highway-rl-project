@@ -5,8 +5,11 @@ __pycache__/
 *.egg-info/
 build/
 dist/
-results/*
-!results/README.md
+results/
+experiments/*/results/
+experiments/*/inputs/
+experiments/_metadata/*.json
+experiments/_metadata/previous_layout/
 *.zip
 *.mp4
 *.avi
